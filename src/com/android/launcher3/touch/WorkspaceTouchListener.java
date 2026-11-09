@@ -249,7 +249,8 @@ public class WorkspaceTouchListener extends GestureDetector.SimpleOnGestureListe
     public boolean onDoubleTap(MotionEvent event) {
         if (LauncherPrefs.getPrefs(mContext).getBoolean(SLEEP_GESTURE, true)) {
             VibratorWrapper.INSTANCE.get(mContext).vibrate(VibratorWrapper.EFFECT_CLICK);
-            mPm.goToSleep(event.getEventTime());
+            mPm.goToSleep(event.getEventTime(),
+                    PowerManager.GO_TO_SLEEP_REASON_POWER_BUTTON, 0);
         }
         return true;
     }
