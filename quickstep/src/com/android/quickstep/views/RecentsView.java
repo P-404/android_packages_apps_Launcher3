@@ -5793,6 +5793,7 @@ public abstract class RecentsView<
             }
             if (!(child instanceof TaskView && mRemoteTargetHandles != null)) continue;
             TaskView tv = (TaskView) child;
+            if (tv.getTaskViewId() != mRunningTaskViewId) continue;
             for (RemoteTargetHandle rth : mRemoteTargetHandles) {
                 TransformParams params = rth.getTransformParams();
                 RemoteAnimationTargets targets = params.getTargetSet();
@@ -5818,6 +5819,7 @@ public abstract class RecentsView<
             View child = getChildAt(i);
             if (!(child instanceof TaskView && !showAsGrid())) continue;
             TaskView tv = (TaskView) child;
+            if (tv.getTaskViewId() != mRunningTaskViewId) continue;
             TransformParams params = rth.getTransformParams();
             RemoteAnimationTargets targets = params.getTargetSet();
             for (int id : tv.getTaskIds()) {
