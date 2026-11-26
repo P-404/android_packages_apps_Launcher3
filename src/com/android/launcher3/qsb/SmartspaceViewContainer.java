@@ -45,6 +45,27 @@ public class SmartspaceViewContainer extends LauncherAppWidgetHostView
                 .getDimensionPixelSize(R.dimen.enhanced_smartspace_margin_start_launcher));
         addView(mView, layoutParams);
 
+        // Smartspace is an in-process transparent view, not a card widget with rounded corners.
+        // Prevent host view outline clipping and child clipping.
+        setClipToOutline(false);
+        setClipChildren(false);
+        setClipToPadding(false);
+        mView.setClipChildren(false);
+        mView.setClipToPadding(false);
+
+        View indicator = mView.mPagerDotsWithArrows != null
+                ? mView.mPagerDotsWithArrows
+                : mView.mPagerDots;
+        if (indicator == null) {
+            indicator = mView.findViewById(R.id.smartspace_page_indicator);
+        }
+        if (indicator != null && indicator.getLayoutParams() instanceof LayoutParams) {
+            LayoutParams indicatorLp = (LayoutParams) indicator.getLayoutParams();
+            indicatorLp.bottomMargin = getResources().getDimensionPixelSize(
+                    R.dimen.enhanced_smartspace_margin_bottom_indicator);
+            indicator.setLayoutParams(indicatorLp);
+        }
+
         // The preview renderer inflates the workspace outside of Launcher, so there is nothing to
         // feed targets or the unlock animation; the view still draws its default date card.
         Context activityContext = ActivityContext.lookupContext(context);
@@ -84,6 +105,23 @@ public class SmartspaceViewContainer extends LauncherAppWidgetHostView
     @Override
     public void onPluginDisconnected(BcSmartspaceDataPlugin plugin) {
         mView.registerDataProvider(mPlugin);
+    }
+
+    @Override
+    public void setClipToOutline(boolean clipToOutline) {
+        // Smartspace is a transparent workspace component, not a card widget.
+        // Never clip to the widget host outline or rounded corner enforcement outline.
+        super.setClipToOutline(false);
+    }
+
+    @Override
+    protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+        super.onLayout(changed, left, top, right, bottom);
+        // BaseLauncherAppWidgetHostView.onLayout calls enforceRoundedCorners() which sets
+        // a rounded rectangle outline on the view. Ensure outline clipping is disabled and
+        // the outline provider is cleared so indicators at the bottom left are never clipped.
+        setOutlineProvider(null);
+        super.setClipToOutline(false);
     }
 
     @Override
