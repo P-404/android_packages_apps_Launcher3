@@ -40,6 +40,10 @@ public class CustomClock {
         layers.mDefaultSecond = metadata.DEFAULT_SECOND;
 
         LayerDrawable layerDrawable = layers.mLayerDrawable;
+        if (layerDrawable == null) {
+            layers.mDrawable = null;
+            return layers;
+        }
         int numberOfLayers = layerDrawable.getNumberOfLayers();
 
         if (layers.mHourIndex < 0 || layers.mHourIndex >= numberOfLayers) {

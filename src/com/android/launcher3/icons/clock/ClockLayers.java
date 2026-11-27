@@ -11,7 +11,7 @@ import java.util.TimeZone;
 
 @TargetApi(26)
 class ClockLayers {
-    AdaptiveIconDrawable mDrawable;
+    Drawable mDrawable;
     LayerDrawable mLayerDrawable;
     private final Calendar mCurrentTime;
     int mHourIndex;
@@ -29,14 +29,16 @@ class ClockLayers {
     }
 
     public final void setDrawable(Drawable drawable) {
-        mDrawable = (AdaptiveIconDrawable) drawable;
-        mLayerDrawable = (LayerDrawable) mDrawable.getForeground();
+        mDrawable = drawable;
+        Drawable layers = drawable instanceof AdaptiveIconDrawable adaptive
+                ? adaptive.getForeground() : drawable;
+        mLayerDrawable = layers instanceof LayerDrawable layerDrawable ? layerDrawable : null;
     }
 
     @Override
     public ClockLayers clone() {
         ClockLayers ret = null;
-        if (mDrawable == null) {
+        if (mDrawable == null || mDrawable.getConstantState() == null) {
             return null;
         }
         ClockLayers clone = new ClockLayers();

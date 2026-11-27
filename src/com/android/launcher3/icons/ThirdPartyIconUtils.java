@@ -21,7 +21,8 @@ class ThirdPartyIconUtils {
 
         // Icon pack clocks go first.
         if (icon != null && resolver.isClock()) {
-            return CustomClock.getClock(context, icon, resolver.clockData());
+            Drawable clock = CustomClock.getClock(context, icon, resolver.clockData());
+            return clock != null ? clock : icon;
         }
 
         // Google Clock goes second, but only if the icon pack does not override it.
