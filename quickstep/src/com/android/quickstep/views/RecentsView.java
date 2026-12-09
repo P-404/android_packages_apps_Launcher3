@@ -5757,78 +5757,93 @@ public abstract class RecentsView<
         doScrollScale();
     }
 
-    protected void doScrollScale() {
-        if (mPageScrolls == null || showAsGrid()
-                || mContainer.getDeviceProfile().getDeviceProperties().isLargeScreen())
-            return;
+    private boolean isScrollScaleEnabled() {
+        return mPageScrolls != null && !showAsGrid()
+                && !mContainer.getDeviceProfile().getDeviceProperties().isLargeScreen();
+    }
 
+    /** Returns the scroll position that scroll scale should be measured against. */
+    private int getScrollScaleScroll() {
         //nick@lmo-20231004 if rotating launcher is enabled, rotation works differently
         // There are many edge cases (going from landscape app to recents, rotating in recents etc)
         boolean touchInLandscape = mOrientationState.getTouchRotation() != ROTATION_0
-                                && mOrientationState.getTouchRotation() != ROTATION_180;
+                && mOrientationState.getTouchRotation() != ROTATION_180;
         boolean layoutInLandscape = mOrientationState.getRecentsActivityRotation() != ROTATION_0
-                                && mOrientationState.getRecentsActivityRotation() != ROTATION_180;
+                && mOrientationState.getRecentsActivityRotation() != ROTATION_180;
         boolean canRotateRecents = mOrientationState.isRecentsActivityRotationAllowed();
-        int childCount = Math.min(mPageScrolls.length, getChildCount());
-        int curScroll = !canRotateRecents && touchInLandscape && !layoutInLandscape
-                             ? getScrollY() : getScrollX();
+        return !canRotateRecents && touchInLandscape && !layoutInLandscape
+                ? getScrollY() : getScrollX();
+    }
 
+    /**
+     * Scales a page down as it moves away from the centre of the screen. TaskViews take the scale
+     * through {@link TaskView#setCurveScale}, so it composes with their dismiss, modal and
+     * animate-to-icon scales instead of overwriting them.
+     */
+    private void applyScrollScale(View child, int index, int curScroll) {
+        int scaleArea = child.getWidth() + mPageSpacing;
+        int childPosition = mPageScrolls[index];
+        TaskView taskView = child instanceof TaskView tv ? tv : null;
+        if (taskView != null) {
+            childPosition += Math.round(
+                    taskView.getPrimaryDismissTranslationProperty().get(taskView));
+        }
+        int scrollDelta = Math.abs(curScroll - childPosition);
+        float scale = scrollDelta >= scaleArea
+                ? mScrollScale
+                : mapToRange(scrollDelta, 0, scaleArea, 1f, mScrollScale, LINEAR);
+        if (taskView != null) {
+            taskView.setCurveScale(scale);
+        } else {
+            child.setScaleX(scale);
+            child.setScaleY(scale);
+        }
+    }
+
+    protected void doScrollScale() {
+        if (!isScrollScaleEnabled()) return;
+
+        int curScroll = getScrollScaleScroll();
+        int childCount = Math.min(mPageScrolls.length, getChildCount());
         for (int i = 0; i < childCount; i++) {
-            View child = getChildAt(i);
-            int scaleArea = child.getWidth() + mPageSpacing;
-            int childPosition = mPageScrolls[i];
-            if (child instanceof TaskView) {
-                TaskView taskView = (TaskView) child;
-                childPosition += Math.round(
-                        taskView.getPrimaryDismissTranslationProperty().get(taskView));
-            }
-            int scrollDelta = Math.abs(curScroll - childPosition);
-            if (scrollDelta > scaleArea) {
-                child.setScaleX(mScrollScale);
-                child.setScaleY(mScrollScale);
-            } else {
-                float scale = mapToRange(scrollDelta, 0, scaleArea, 1f, mScrollScale, LINEAR);
-                child.setScaleX(scale);
-                child.setScaleY(scale);
-            }
-            if (!(child instanceof TaskView && mRemoteTargetHandles != null)) continue;
-            TaskView tv = (TaskView) child;
-            if (tv.getTaskViewId() != mRunningTaskViewId) continue;
-            for (RemoteTargetHandle rth : mRemoteTargetHandles) {
-                TransformParams params = rth.getTransformParams();
-                RemoteAnimationTargets targets = params.getTargetSet();
-                for (int id : tv.getTaskIds()) {
-                    if (targets != null && targets.findTask(id) != null) {
-                        rth.getTaskViewSimulator().scrollScale.value =
-                                getPagedOrientationHandler().getPrimaryValue(
-                                    tv.getScaleX(),
-                                    tv.getScaleY()
-                                );
-                    }
-                }
-            }
+            applyScrollScale(getChildAt(i), i, curScroll);
+        }
+        updateLiveTileScrollScale();
+    }
+
+    /**
+     * Updates the scroll scale of a single TaskView. Use this rather than
+     * {@link #doScrollScale()} when only that TaskView has moved (e.g. from its own dismiss
+     * spring), so a frame doesn't recompute every page once per running spring.
+     */
+    void doScrollScale(TaskView taskView) {
+        if (!isScrollScaleEnabled()) return;
+
+        int index = indexOfChild(taskView);
+        if (index < 0 || index >= mPageScrolls.length) return;
+        applyScrollScale(taskView, index, getScrollScaleScroll());
+        if (taskView.getTaskViewId() == mRunningTaskViewId) {
+            updateLiveTileScrollScale();
+        }
+    }
+
+    /** Mirrors the running TaskView's scroll scale onto the live tile's TaskViewSimulators. */
+    private void updateLiveTileScrollScale() {
+        if (mRemoteTargetHandles == null) return;
+        for (RemoteTargetHandle rth : mRemoteTargetHandles) {
+            rth.getTaskViewSimulator().scrollScale.value = getScrollScale(rth);
         }
     }
 
     public float getScrollScale(RemoteTargetHandle rth) {
-        if (mPageScrolls == null) {
-            return 1f;
-        }
-        int childCount = Math.min(mPageScrolls.length, getChildCount());
-        for (int i = 0; i < childCount; i++) {
-            View child = getChildAt(i);
-            if (!(child instanceof TaskView && !showAsGrid())) continue;
-            TaskView tv = (TaskView) child;
-            if (tv.getTaskViewId() != mRunningTaskViewId) continue;
-            TransformParams params = rth.getTransformParams();
-            RemoteAnimationTargets targets = params.getTargetSet();
-            for (int id : tv.getTaskIds()) {
-                if (targets != null && targets.findTask(id) != null) {
-                    return getPagedOrientationHandler().getPrimaryValue(
-                                tv.getScaleX(),
-                                tv.getScaleY()
-                           );
-                }
+        if (showAsGrid()) return 1f;
+        TaskView runningTaskView = getRunningTaskView();
+        if (runningTaskView == null) return 1f;
+        RemoteAnimationTargets targets = rth.getTransformParams().getTargetSet();
+        if (targets == null) return 1f;
+        for (int id : runningTaskView.getTaskIds()) {
+            if (targets.findTask(id) != null) {
+                return runningTaskView.getCurveScale();
             }
         }
         return 1f;

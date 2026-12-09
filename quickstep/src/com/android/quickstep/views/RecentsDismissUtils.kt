@@ -506,7 +506,7 @@ constructor(
             SpringAnimation(taskView, FloatPropertyCompat.createFloatPropertyCompat(springProperty))
                 .setSpring(createExpressiveDismissSpringForce(dampingOffsetRatio))
         neighboringTaskViewSpringAnimation.addUpdateListener { _, _, _ ->
-            recentsView.doScrollScale()
+            recentsView.doScrollScale(taskView)
         }
         // Update live tile on spring animation.
         if (taskView.isRunningTask && recentsView.enableDrawingLiveTile) {
@@ -718,10 +718,10 @@ constructor(
                         )
                         .setSpring(createExpressiveGridReflowSpringForce(dismissedTaskGap))
                         .setStartValue(startValue)
-                // The carousel scale is driven by distance from the centre, so it has to be
+                // The scroll scale is driven by distance from the centre, so it has to be
                 // recomputed as the task translates into the gap.
                 taskViewSpringAnimation.addUpdateListener { _, _, _ ->
-                    recentsView.doScrollScale()
+                    recentsView.doScrollScale(taskView)
                 }
                 // Update live tile on spring animation.
                 if (taskView.isRunningTask && recentsView.enableDrawingLiveTile) {
