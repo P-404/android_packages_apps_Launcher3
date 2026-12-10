@@ -200,6 +200,7 @@ import com.android.launcher3.model.data.WorkspaceItemInfo;
 import com.android.launcher3.pm.PinRequestHelper;
 import com.android.launcher3.popup.PopupContainer;
 import com.android.launcher3.popup.PopupController;
+import com.android.launcher3.popup.RecentWallpapers;
 import com.android.launcher3.popup.SystemShortcut;
 import com.android.launcher3.popup.WorkspaceLongPressOptions;
 import com.android.launcher3.statemanager.StateManager;
@@ -448,6 +449,8 @@ public class Launcher extends StatefulActivity<LauncherState>
 
         LauncherAppState app = LauncherAppState.getInstance(this);
         mModel = app.getModel();
+        // Starts loading the recent wallpapers shown in the workspace long press menu.
+        RecentWallpapers.get(this);
 
         mRotationHelper = new RotationHelper(this);
         InvariantDeviceProfile idp = app.getInvariantDeviceProfile();
