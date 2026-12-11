@@ -16,8 +16,11 @@
 
 package com.android.launcher3.util
 
+import android.content.Context
 import android.graphics.Canvas
 import android.view.View
+import androidx.core.graphics.ColorUtils
+import com.android.launcher3.R
 import com.android.launcher3.dagger.ActivityContextSingleton
 import com.android.launcher3.folder.Folder
 import com.android.launcher3.graphics.PathWrapper
@@ -39,4 +42,29 @@ constructor() {
     open fun folderCloseComplete() {}
 
     open fun isBlurEnabled() = false
+
+    companion object {
+        /** Color of a blurred panel over surface effect 0, or of an opaque one without blur. */
+        @JvmStatic
+        fun getBlurPanelColorWithSE0(context: Context, isBlurEnabled: Boolean): Int {
+            if (!isBlurEnabled) {
+                return getBlurPanelColor(context, false)
+            }
+            return ColorUtils.compositeColors(
+                context.getColor(R.color.customColorSurfaceEffect0),
+                getBlurPanelColor(context, true),
+            )
+        }
+
+        /** Color of a blurred panel, or of an opaque one without blur. */
+        @JvmStatic
+        fun getBlurPanelColor(context: Context, isBlurEnabled: Boolean): Int {
+            if (!isBlurEnabled) {
+                return context.getColor(R.color.blur_shade_panel_fallback)
+            }
+            val layerFg = context.getColor(R.color.blur_shade_panel_fg)
+            val layerBg = context.getColor(R.color.blur_shade_panel_bg)
+            return ColorUtils.compositeColors(layerFg, layerBg)
+        }
+    }
 }

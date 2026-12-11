@@ -18,6 +18,9 @@ package com.android.launcher3.popup
 
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
+import android.animation.AnimatorSet
+import android.animation.ObjectAnimator
+import android.animation.TimeInterpolator
 import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.Application
@@ -27,6 +30,7 @@ import android.graphics.Bitmap
 import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Insets
 import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.Point
@@ -37,10 +41,14 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.util.Property
 import android.view.ContextThemeWrapper
 import android.view.MotionEvent
 import android.view.SurfaceControl
 import android.view.View
+import android.view.View.ALPHA
+import android.view.View.SCALE_X
+import android.view.View.SCALE_Y
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowManager
@@ -62,6 +70,7 @@ import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.android.app.animation.Interpolators.EMPHASIZED_ACCELERATE
 import com.android.app.animation.Interpolators.EMPHASIZED_DECELERATE
+import com.android.app.animation.Interpolators.LINEAR
 import com.android.launcher3.AbstractFloatingView
 import com.android.launcher3.AbstractFloatingView.TYPE_OPTIONS_POPUP
 import com.android.launcher3.Launcher
@@ -108,6 +117,7 @@ private constructor(private var launcher: Launcher?, private val anchor: Point?)
     private var revealAnimator: Animator? = null
     private var pendingReveal: Runnable? = null
     private var isClosing = false
+    private var openCloseAnimator: Animator? = null
 
     private fun show(): Boolean {
         val launcher = launcher ?: return false
@@ -117,8 +127,8 @@ private constructor(private var launcher: Launcher?, private val anchor: Point?)
         val otherItems = options.filter { it !== wallpaperItem }
         val wallpapers = RecentWallpapers.get(launcher).items
         val configuration = launcher.resources.configuration
-        val maxWidth = configuration.screenWidthDp.dp - OptionsPopupDimens.screenMargin * 2
         val maxHeight = configuration.screenHeightDp.dp - OptionsPopupDimens.screenMargin * 2
+        val isBlurEnabled = launcher.activityComponent.getBlurBackgroundHelper().isBlurEnabled()
 
         popup.setContent {
             OptionsPopupContent(
@@ -126,7 +136,7 @@ private constructor(private var launcher: Launcher?, private val anchor: Point?)
                 otherItems = otherItems,
                 wallpapers = wallpapers,
                 isApplying = isApplying,
-                maxWidth = maxWidth,
+                isBlurEnabled = isBlurEnabled,
                 maxHeight = maxHeight,
                 onItemClick = ::onItemClick,
                 onWallpaperClick = { wallpaper, bounds ->
@@ -195,15 +205,74 @@ private constructor(private var launcher: Launcher?, private val anchor: Point?)
             dialog.dismiss()
             return
         }
-        popup
-            .animate()
-            .alpha(0f)
-            .scaleX(CLOSED_SCALE)
-            .scaleY(CLOSED_SCALE)
-            .setDuration(CLOSE_DURATION_MS)
-            .setInterpolator(EMPHASIZED_ACCELERATE)
-            .withEndAction { dialog.dismiss() }
-            .start()
+        // As ArrowPopup closes.
+        openCloseAnimator?.cancel()
+        openCloseAnimator =
+            AnimatorSet().apply {
+                playTogether(
+                    popupAnimator(SCALE_X, CLOSE_DURATION_MS, 0, EMPHASIZED_ACCELERATE, 1f, 0.5f),
+                    popupAnimator(SCALE_Y, CLOSE_DURATION_MS, 0, EMPHASIZED_ACCELERATE, 1f, 0.5f),
+                    popupAnimator(ALPHA, FADE_DURATION_MS, CLOSE_FADE_DELAY_MS, LINEAR, 1f, 0f),
+                )
+                addListener(
+                    object : AnimatorListenerAdapter() {
+                        override fun onAnimationEnd(animation: Animator) {
+                            dialog.dismiss()
+                        }
+                    }
+                )
+                start()
+            }
+    }
+
+    /** Animates the menu as ArrowPopup animates itself, open or closed. */
+    private fun popupAnimator(
+        property: Property<View, Float>,
+        duration: Long,
+        startDelay: Long,
+        interpolator: TimeInterpolator,
+        vararg values: Float,
+    ): Animator =
+        ObjectAnimator.ofFloat(popup, property, *values).apply {
+            setDuration(duration)
+            setStartDelay(startDelay)
+            setInterpolator(interpolator)
+        }
+
+    private fun animateOpen() {
+        popup.alpha = 0f
+        openCloseAnimator =
+            AnimatorSet().apply {
+                playTogether(
+                    popupAnimator(ALPHA, FADE_DURATION_MS, 0, LINEAR, 0f, 1f),
+                    popupAnimator(SCALE_X, OPEN_DURATION_MS, 0, EMPHASIZED_DECELERATE, 0.5f, 1.02f),
+                    popupAnimator(SCALE_Y, OPEN_DURATION_MS, 0, EMPHASIZED_DECELERATE, 0.5f, 1.02f),
+                    popupAnimator(
+                        SCALE_X,
+                        OPEN_OVERSHOOT_DURATION_MS,
+                        OPEN_DURATION_MS,
+                        OVERSHOOT_INTERPOLATOR,
+                        1.02f,
+                        1f,
+                    ),
+                    popupAnimator(
+                        SCALE_Y,
+                        OPEN_OVERSHOOT_DURATION_MS,
+                        OPEN_DURATION_MS,
+                        OVERSHOOT_INTERPOLATOR,
+                        1.02f,
+                        1f,
+                    ),
+                )
+                addListener(
+                    object : AnimatorListenerAdapter() {
+                        override fun onAnimationEnd(animation: Animator) {
+                            openCloseAnimator = null
+                        }
+                    }
+                )
+                start()
+            }
     }
 
     private fun onDismissed() {
@@ -215,6 +284,7 @@ private constructor(private var launcher: Launcher?, private val anchor: Point?)
         }
         pendingReveal?.let { handler.removeCallbacks(it) }
         revealAnimator?.cancel()
+        openCloseAnimator?.cancel()
         lifecycleOwner.destroy()
     }
 
@@ -279,7 +349,7 @@ private constructor(private var launcher: Launcher?, private val anchor: Point?)
                 close(animate = true)
                 Toast.makeText(
                         context.applicationContext,
-                        R.string.recent_wallpaper_set_error,
+                        R.string.set_wallpaper_error_message,
                         Toast.LENGTH_SHORT,
                     )
                     .show()
@@ -364,59 +434,56 @@ private constructor(private var launcher: Launcher?, private val anchor: Point?)
             val insets =
                 rootWindowInsets?.getInsets(
                     WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
-                )
-            val margin = resources.displayMetrics.density * OptionsPopupDimens.screenMargin.value
-            val minLeft = (insets?.left ?: 0) + margin
-            val maxLeft = width - (insets?.right ?: 0) - margin - popup.measuredWidth
-            val minTop = (insets?.top ?: 0) + margin
-            val maxTop = height - (insets?.bottom ?: 0) - margin - popup.measuredHeight
-            val x: Float
-            val y: Float
-            if (anchor == null) {
-                x = (width - popup.measuredWidth) / 2f
-                y = (height - popup.measuredHeight) / 2f
-            } else {
-                // Like ArrowPopup does for a touch: starts at it, above it when there is room.
-                val location = IntArray(2).also { getLocationOnScreen(it) }
-                val anchorX = anchor.x - location[0]
-                val anchorY = anchor.y - location[1]
-                val startAligned = (anchorX - ANCHOR_OFFSET_PX).toFloat()
-                x =
-                    if (startAligned <= maxLeft) startAligned
-                    else (anchorX + ANCHOR_OFFSET_PX - popup.measuredWidth).toFloat()
-                val above = (anchorY - ANCHOR_OFFSET_PX - popup.measuredHeight).toFloat()
-                y = if (above >= minTop) above else (anchorY + ANCHOR_OFFSET_PX).toFloat()
-            }
-            val popupLeft = x.coerceIn(minLeft, maxOf(minLeft, maxLeft)).toInt()
-            val popupTop = y.coerceIn(minTop, maxOf(minTop, maxTop)).toInt()
-            popup.layout(
-                popupLeft,
-                popupTop,
-                popupLeft + popup.measuredWidth,
-                popupTop + popup.measuredHeight,
-            )
+                ) ?: Insets.NONE
+            val density = resources.displayMetrics.density
+            val width = popup.measuredWidth
+            val height = popup.measuredHeight
+            val location = IntArray(2).also { getLocationOnScreen(it) }
+            val center =
+                anchor?.let { Point(it.x - location[0], it.y - location[1]) }
+                    ?: Point(this.width / 2, this.height / 2)
 
-            if (!hasAnimatedOpen && popup.measuredHeight > 0) {
+            // Like ArrowPopup about a target the size of a thumb around the touch.
+            val target = (OptionsPopupDimens.anchorSize.value * density / 2).toInt()
+            val targetRect =
+                Rect(center.x - target, center.y - target, center.x + target, center.y + target)
+            val arrowWidth = (ARROW_WIDTH_DP * density).toInt()
+            val arrowOffset = (ARROW_CENTER_OFFSET_DP * density).toInt() - arrowWidth / 2
+            val xOffset = targetRect.width() / 2 - arrowOffset - arrowWidth / 2
+            val extraVerticalSpace = (EXTRA_VERTICAL_SPACE_DP * density).toInt()
+            val isRtl = layoutDirection == LAYOUT_DIRECTION_RTL
+
+            val leftAlignedX = targetRect.left + xOffset
+            val rightAlignedX = targetRect.right - width - xOffset
+            val fitsLeftAligned = leftAlignedX + width < this.width - insets.right
+            val fitsRightAligned = rightAlignedX > insets.left
+            var isLeftAligned =
+                if (isRtl) !fitsRightAligned && fitsLeftAligned
+                else fitsLeftAligned || !fitsRightAligned
+            var x = if (isLeftAligned) leftAlignedX else rightAlignedX
+            var y = targetRect.top - extraVerticalSpace - height
+            var isAbove = y > insets.top
+            if (!isAbove) y = targetRect.bottom + extraVerticalSpace
+            if (y + height > this.height - insets.bottom) {
+                // Too tall to fit above or below: centered vertically, next to the target.
+                y = (this.height - height) / 2
+                isAbove = true
+                val rightSide = targetRect.right
+                val leftSide = targetRect.left - width
+                isLeftAligned =
+                    if (isRtl) leftSide <= 0 else rightSide + width < this.width
+                x = if (isLeftAligned) rightSide else leftSide
+            }
+            x = x.coerceIn(insets.left, maxOf(insets.left, this.width - insets.right - width))
+            y = y.coerceIn(insets.top, maxOf(insets.top, this.height - insets.bottom - height))
+            popup.layout(x, y, x + width, y + height)
+
+            if (!hasAnimatedOpen && height > 0) {
                 hasAnimatedOpen = true
-                // Grows from the touch.
-                val location = IntArray(2).also { getLocationOnScreen(it) }
-                popup.pivotX =
-                    anchor?.let { it.x - location[0] - popupLeft }?.toFloat()
-                        ?: (popup.measuredWidth / 2f)
-                popup.pivotY =
-                    anchor?.let { it.y - location[1] - popupTop }?.toFloat()
-                        ?: (popup.measuredHeight / 2f)
-                popup.alpha = 0f
-                popup.scaleX = CLOSED_SCALE
-                popup.scaleY = CLOSED_SCALE
-                popup
-                    .animate()
-                    .alpha(1f)
-                    .scaleX(1f)
-                    .scaleY(1f)
-                    .setDuration(OPEN_DURATION_MS)
-                    .setInterpolator(EMPHASIZED_DECELERATE)
-                    .start()
+                val arrowCenter = arrowOffset + arrowWidth / 2f
+                popup.pivotX = if (isLeftAligned) arrowCenter else width - arrowCenter
+                popup.pivotY = if (isAbove) height.toFloat() else 0f
+                animateOpen()
             }
         }
 
@@ -544,11 +611,19 @@ private constructor(private var launcher: Launcher?, private val anchor: Point?)
     companion object {
         private const val TAG = "OptionsPopupDialog"
 
-        private const val OPEN_DURATION_MS = 250L
-        private const val CLOSE_DURATION_MS = 150L
-        private const val CLOSED_SCALE = 0.9f
-        /** How far from the touch the menu starts, as ArrowPopup does for a touch point. */
-        private const val ANCHOR_OFFSET_PX = 20
+        // ArrowPopup's open and close animation.
+        private const val OPEN_DURATION_MS = 200L
+        private const val OPEN_OVERSHOOT_DURATION_MS = 200L
+        private const val CLOSE_DURATION_MS = 233L
+        private const val CLOSE_FADE_DELAY_MS = 150L
+        private const val FADE_DURATION_MS = 83L
+        private val OVERSHOOT_INTERPOLATOR = PathInterpolator(0.3f, 0f, 0.33f, 1f)
+
+        // ArrowPopup's placement: popup_arrow_width, popup_arrow_horizontal_center_offset, and
+        // popup_arrow_height + popup_arrow_vertical_offset + popup_vertical_padding.
+        private const val ARROW_WIDTH_DP = 12
+        private const val ARROW_CENTER_OFFSET_DP = 26
+        private const val EXTRA_VERTICAL_SPACE_DP = 13
 
         private const val STATIC_WALLPAPER_REVEAL_DELAY_MS = 750L
         private const val LIVE_WALLPAPER_REVEAL_DELAY_MS = 1250L
