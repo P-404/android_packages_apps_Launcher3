@@ -18,18 +18,12 @@ package com.android.launcher3.popup
 
 import android.animation.AnimatorSet
 import android.content.Context
-import android.graphics.Outline
 import android.graphics.PointF
 import android.graphics.Rect
 import android.os.Trace
-import android.util.TypedValue
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
-import android.view.ViewOutlineProvider
-import android.widget.ImageView
-import android.widget.LinearLayout
-import android.widget.Toast
 import androidx.annotation.CallSuper
 import androidx.annotation.Px
 import androidx.compose.ui.platform.ComposeView
@@ -54,7 +48,6 @@ import com.android.launcher3.popup.ui.ComposePopup
 import com.android.launcher3.popup.ui.DeepShortcutClickEvent
 import com.android.launcher3.popup.ui.PopupItem
 import com.android.launcher3.popup.ui.PopupViewModel
-import com.android.launcher3.popup.ui.PopupWallpaperCarousel
 import com.android.launcher3.popup.ui.SystemShortcutClickEvent
 import com.android.launcher3.shortcuts.DeepShortcutView
 import com.android.launcher3.util.ShortcutUtil
@@ -147,11 +140,7 @@ open class PopupContainer<T : ActivityContext>(
             systemShortcutContainer = inflateAndAdd(R.layout.system_shortcut_rows_container, this)
             systemShortcuts.forEach { systemShortcut ->
                 val view: DeepShortcutView =
-                    (if (systemShortcut.labelResId == R.string.styles_wallpaper_button_text) {
-                        inflateWallpaperShortcut(systemShortcutContainer!!)
-                    } else {
-                        null
-                    }) ?: inflateAndAdd(R.layout.system_shortcut, systemShortcutContainer)
+                    inflateAndAdd(R.layout.system_shortcut, systemShortcutContainer)
 
                 view.iconView.setBackgroundResource(systemShortcut.iconResId)
                 view.bubbleText.setText(systemShortcut.labelResId)
@@ -170,109 +159,6 @@ open class PopupContainer<T : ActivityContext>(
             show()
         }
     }
-
-    /**
-     * Adds the "Wallpaper & style" item with the recent wallpapers above it, like Pixel Launcher
-     * does. Returns its shortcut view, or null when there are no recent wallpapers to show.
-     */
-    private fun inflateWallpaperShortcut(container: ViewGroup): DeepShortcutView? {
-        val recentWallpapers = RecentWallpapers.get(context)
-        val items = recentWallpapers.items
-        if (items.isEmpty()) return null
-
-        val wrapper: ViewGroup = inflateAndAdd(R.layout.wallpaper_carousel_shortcut, container)
-        val carousel: ViewGroup = wrapper.requireViewById(R.id.wallpaper_carousel)
-        val spacing = resources.getDimensionPixelSize(R.dimen.wallpaper_carousel_item_spacing)
-        val cornerRadius =
-            resources.getDimension(R.dimen.wallpaper_carousel_item_corner_radius)
-        var applying = false
-        items.forEachIndexed { index, item ->
-            val thumbnail =
-                ImageView(context).apply {
-                    setImageBitmap(item.thumbnail)
-                    scaleType = ImageView.ScaleType.CENTER_CROP
-                    outlineProvider =
-                        object : ViewOutlineProvider() {
-                            override fun getOutline(view: View, outline: Outline) {
-                                outline.setRoundRect(0, 0, view.width, view.height, cornerRadius)
-                            }
-                        }
-                    clipToOutline = true
-                    foreground =
-                        TypedValue()
-                            .takeIf {
-                                context.theme.resolveAttribute(
-                                    android.R.attr.selectableItemBackground,
-                                    it,
-                                    /* resolveRefs= */ true,
-                                )
-                            }
-                            ?.let { context.getDrawable(it.resourceId) }
-                    contentDescription =
-                        item.title
-                            ?: resources.getString(
-                                R.string.recent_wallpaper_content_description,
-                                index + 1,
-                                items.size,
-                            )
-                    setOnClickListener { clicked ->
-                        if (applying) return@setOnClickListener
-                        applying = true
-                        for (i in 0 until carousel.childCount) {
-                            val child = carousel.getChildAt(i)
-                            child.animate().alpha(if (child === clicked) 1f else 0.4f)
-                        }
-                        clicked.animate().scaleX(0.92f).scaleY(0.92f)
-                        applyRecentWallpaper(item)
-                    }
-                }
-            carousel.addView(
-                thumbnail,
-                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
-                    if (index > 0) marginStart = spacing
-                },
-            )
-        }
-
-        val shortcut: DeepShortcutView = wrapper.requireViewById(R.id.system_shortcut)
-        // The wrapper draws the item's background.
-        shortcut.background = null
-        shortcut.elevation = 0f
-        return shortcut
-    }
-
-    /**
-     * Sets the recent wallpaper [item], then closes the menu once the new wallpaper has had a
-     * moment to show behind it.
-     */
-    private fun applyRecentWallpaper(item: RecentWallpapers.Item) {
-        RecentWallpapers.get(context).apply(item) { applied ->
-            if (applied) {
-                postDelayed(
-                    { close(true) },
-                    if (item.isLive) LIVE_WALLPAPER_CLOSE_DELAY_MS
-                    else STATIC_WALLPAPER_CLOSE_DELAY_MS,
-                )
-            } else {
-                close(true)
-                Toast.makeText(context, R.string.recent_wallpaper_set_error, Toast.LENGTH_SHORT)
-                    .show()
-            }
-        }
-    }
-
-    /** The recent wallpapers to show in a Compose menu that has the "Wallpaper & style" item. */
-    private fun wallpaperCarouselFor(systemShortcuts: List<PopupItem>): PopupWallpaperCarousel? {
-        if (systemShortcuts.none { it.labelResId == R.string.styles_wallpaper_button_text }) {
-            return null
-        }
-        val items = RecentWallpapers.get(context).items
-        if (items.isEmpty()) return null
-        return PopupWallpaperCarousel(items) { applyRecentWallpaper(it) }
-    }
-
-    override fun isShortcutOrWrapper(view: View): Boolean =
-        super.isShortcutOrWrapper(view) || view.id == R.id.wallpaper_carousel_container
 
     open fun showComposePopup(systemShortcuts: List<PopupItem>, deepShortcutCount: Int = 0) {
         mElevation = 0f
@@ -294,7 +180,6 @@ open class PopupContainer<T : ActivityContext>(
             LauncherPrefs.get(context),
         )
 
-        val wallpaperCarousel = wallpaperCarouselFor(systemShortcuts)
         val composePopup =
             ComposeView(context).apply {
                 setContent {
@@ -348,7 +233,6 @@ open class PopupContainer<T : ActivityContext>(
                             )
                         },
                         onMaxHeightMeasured = { maxHeightPx -> positionAndShow(maxHeightPx) },
-                        wallpaperCarousel = wallpaperCarousel,
                     )
                 }
             }
@@ -500,9 +384,6 @@ open class PopupContainer<T : ActivityContext>(
     }
 
     companion object {
-        private const val STATIC_WALLPAPER_CLOSE_DELAY_MS = 750L
-        private const val LIVE_WALLPAPER_CLOSE_DELAY_MS = 1250L
-
         /** Returns a PopupContainer which is already open or null */
         @JvmStatic
         fun getOpen(context: ActivityContext): PopupContainer<*>? =

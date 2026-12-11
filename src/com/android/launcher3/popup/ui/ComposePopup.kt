@@ -39,7 +39,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -84,7 +83,6 @@ import kotlin.math.max
  *   long-pressed.
  * @param onMaxHeightMeasured An optional callback that reports the maximum calculated height of the
  *   popup content to the caller, typically used for positioning the Android View.
- * @param wallpaperCarousel The recent wallpapers to show above the "Wallpaper & style" item.
  */
 @Composable
 fun ComposePopup(
@@ -93,24 +91,21 @@ fun ComposePopup(
     onAddIconClick: ((ItemInfoWithIcon) -> Unit)?,
     onDeepShortcutLongPress: (ItemInfoWithIcon, Offset) -> Unit,
     onMaxHeightMeasured: ((Int) -> Unit)?,
-    wallpaperCarousel: PopupWallpaperCarousel? = null,
 ) {
     val state = viewModel.state
 
-    CompositionLocalProvider(LocalPopupWallpaperCarousel provides wallpaperCarousel) {
-        Box(
-            modifier = Modifier.bottomAlignAndAllowOverflow().testTagContainer(),
-            contentAlignment = Alignment.BottomCenter,
-        ) {
-            ComposePopupContent(
-                viewModel,
-                state,
-                onClickListener,
-                onAddIconClick,
-                onDeepShortcutLongPress,
-                onMaxHeightMeasured,
-            )
-        }
+    Box(
+        modifier = Modifier.bottomAlignAndAllowOverflow().testTagContainer(),
+        contentAlignment = Alignment.BottomCenter,
+    ) {
+        ComposePopupContent(
+            viewModel,
+            state,
+            onClickListener,
+            onAddIconClick,
+            onDeepShortcutLongPress,
+            onMaxHeightMeasured,
+        )
     }
 }
 
@@ -158,23 +153,13 @@ private fun ComposePopupContent(
     onMaxHeightMeasured: ((Int) -> Unit)?,
 ) {
     val density = LocalDensity.current
-    val wallpaperCarousel = LocalPopupWallpaperCarousel.current
 
     // Calculate the maximum possible height of the popup based on the current state and style.
     // This value is remembered and only recalculated when 'state' or 'density' changes.
     val maxHeight =
-        remember(targetState, density, wallpaperCarousel) {
+        remember(targetState, density) {
             with(density) {
                 val spacerHeight = ComposePopupDimens.popupContentSpacerHeight.toPx()
-                val carouselHeight =
-                    if (
-                        wallpaperCarousel != null &&
-                            targetState.standardSystemShortcuts.any { it.isWallpaperItem() }
-                    ) {
-                        wallpaperCarousel.height.toPx()
-                    } else {
-                        0f
-                    }
 
                 if (targetState.mainSegmentsStyle == MainSegmentsStyle.ACCORDION) {
                     val expandPopupMenuButtonHeight = popupMenuItemHeight.toPx()
@@ -193,10 +178,7 @@ private fun ComposePopupContent(
                     val heightDeepExpanded =
                         expandPopupMenuButtonHeight + deepShortcutsHeight + spacerHeight
                     val heightSystemExpanded =
-                        expandPopupMenuButtonHeight +
-                            systemShortcutsHeight +
-                            carouselHeight +
-                            spacerHeight
+                        expandPopupMenuButtonHeight + systemShortcutsHeight + spacerHeight
                     max(heightDeepExpanded, heightSystemExpanded).toInt()
                 } else { // MainSegmentsStyle.LIST
                     var systemShortcutsHeight = 0f
@@ -220,8 +202,7 @@ private fun ComposePopupContent(
                             ComposePopupDimens.systemShortcutsDividerHeight.toPx()
                     }
 
-                    (systemShortcutsHeight + carouselHeight + deepShortcutsHeight + spacerHeight)
-                        .toInt()
+                    (systemShortcutsHeight + deepShortcutsHeight + spacerHeight).toInt()
                 }
             }
         }
@@ -500,11 +481,7 @@ private fun SystemShortcutsSection(
         }
 
         if (standardShortcuts.isNotEmpty()) {
-            val wallpaperCarousel = LocalPopupWallpaperCarousel.current
             standardShortcuts.forEach { shortcut ->
-                if (wallpaperCarousel != null && shortcut.isWallpaperItem()) {
-                    WallpaperCarouselRow(wallpaperCarousel)
-                }
                 SystemShortcutMenuItem(shortcut = shortcut, onClick = onClick)
             }
         }
@@ -540,9 +517,6 @@ private fun DeepShortcutsContent(
         }
     }
 }
-
-/** Whether this is the "Wallpaper & style" item, which the recent wallpapers go above. */
-private fun PopupItem.isWallpaperItem() = labelResId == R.string.styles_wallpaper_button_text
 
 object ComposePopupDimens {
     val popupCornerRadius = 24.dp

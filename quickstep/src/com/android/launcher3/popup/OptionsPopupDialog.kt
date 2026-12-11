@@ -1,0 +1,619 @@
+/*
+ * Copyright (C) 2026 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.android.launcher3.popup
+
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
+import android.app.Activity
+import android.app.Application
+import android.app.Dialog
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BlurMaskFilter
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.PixelFormat
+import android.graphics.Point
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.Rect
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import android.view.ContextThemeWrapper
+import android.view.MotionEvent
+import android.view.SurfaceControl
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.WindowManager
+import android.view.WindowManagerGlobal
+import android.view.animation.PathInterpolator
+import android.widget.FrameLayout
+import android.widget.Toast
+import android.window.ScreenCaptureInternal
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.setViewTreeLifecycleOwner
+import androidx.savedstate.SavedStateRegistry
+import androidx.savedstate.SavedStateRegistryController
+import androidx.savedstate.SavedStateRegistryOwner
+import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import com.android.app.animation.Interpolators.EMPHASIZED_ACCELERATE
+import com.android.app.animation.Interpolators.EMPHASIZED_DECELERATE
+import com.android.launcher3.AbstractFloatingView
+import com.android.launcher3.AbstractFloatingView.TYPE_OPTIONS_POPUP
+import com.android.launcher3.Launcher
+import com.android.launcher3.R
+import com.android.launcher3.logging.StatsLogManager.LauncherEvent.IGNORE
+import com.android.launcher3.model.data.ItemInfo
+import com.android.launcher3.util.Executors.MAIN_EXECUTOR
+import com.android.launcher3.util.Executors.UI_HELPER_EXECUTOR
+import com.android.launcher3.util.Themes
+import kotlin.math.hypot
+
+/**
+ * The workspace long press menu, shown like Pixel Launcher's: in a window of its own, with the
+ * recent wallpapers above "Wallpaper & style".
+ *
+ * Tapping a recent wallpaper sets it while the menu stays open, and reveals it in a circle growing
+ * from the tapped thumbnail. As the new wallpaper may change the theme colors, and the launcher be
+ * recreated for that, the menu lives in an overlay window that outlasts the launcher activity: it
+ * covers the change with a screenshot of the old wallpaper and home screen, and follows the
+ * launcher to its new instance.
+ */
+class OptionsPopupDialog
+private constructor(private var launcher: Launcher?, private val anchor: Point?) :
+    Application.ActivityLifecycleCallbacks {
+
+    private val application = launcher!!.application
+    private val context: Context =
+        ContextThemeWrapper(
+            application.createWindowContext(
+                launcher!!.display!!,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                /* options= */ null,
+            ),
+            Themes.getActivityThemeRes(launcher!!),
+        )
+    private val handler = Handler(Looper.getMainLooper())
+    private val lifecycleOwner = PopupLifecycleOwner()
+    private val isApplying = mutableStateOf(false)
+    private val root = RootView(context)
+    private val popup = ComposeView(context)
+    private val dialog = PopupWindowDialog(context)
+    private var floatingView: LauncherFloatingView? = null
+    private var revealView: RevealView? = null
+    private var revealAnimator: Animator? = null
+    private var pendingReveal: Runnable? = null
+    private var isClosing = false
+
+    private fun show(): Boolean {
+        val launcher = launcher ?: return false
+        val options = WorkspaceLongPressOptions.getAll(launcher)
+        if (options.isEmpty()) return false
+        val wallpaperItem = options.find { it.labelResId == R.string.styles_wallpaper_button_text }
+        val otherItems = options.filter { it !== wallpaperItem }
+        val wallpapers = RecentWallpapers.get(launcher).items
+        val configuration = launcher.resources.configuration
+        val maxWidth = configuration.screenWidthDp.dp - OptionsPopupDimens.screenMargin * 2
+        val maxHeight = configuration.screenHeightDp.dp - OptionsPopupDimens.screenMargin * 2
+
+        popup.setContent {
+            OptionsPopupContent(
+                wallpaperItem = wallpaperItem,
+                otherItems = otherItems,
+                wallpapers = wallpapers,
+                isApplying = isApplying,
+                maxWidth = maxWidth,
+                maxHeight = maxHeight,
+                onItemClick = ::onItemClick,
+                onWallpaperClick = { wallpaper, bounds ->
+                    setWallpaper(wallpaper, Point(bounds.centerX(), bounds.centerY()))
+                },
+            )
+        }
+        root.addView(
+            popup,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+        root.setViewTreeLifecycleOwner(lifecycleOwner)
+        root.setViewTreeSavedStateRegistryOwner(lifecycleOwner)
+
+        dialog.setContentView(root)
+        dialog.setOnDismissListener { onDismissed() }
+        dialog.window?.apply {
+            setBackgroundDrawableResource(android.R.color.transparent)
+            setFormat(PixelFormat.TRANSLUCENT)
+            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            setWindowAnimations(0)
+            setDecorFitsSystemWindows(false)
+            clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            addFlags(
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+            )
+            attributes =
+                attributes.apply {
+                    type = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                    layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                    title = TAG
+                }
+        }
+
+        dialog.show()
+        application.registerActivityLifecycleCallbacks(this)
+        attachToLauncher(launcher)
+        return true
+    }
+
+    /** Closes the menu along with the launcher's floating views. */
+    private fun attachToLauncher(launcher: Launcher) {
+        floatingView?.let { (it.parent as? ViewGroup)?.removeView(it) }
+        floatingView =
+            LauncherFloatingView(launcher).also {
+                launcher.dragLayer.addView(it, 0, 0)
+                it.open()
+            }
+    }
+
+    private fun isLauncherRecreating() = launcher?.isChangingConfigurations == true
+
+    fun close(animate: Boolean) {
+        if (isClosing) return
+        isClosing = true
+        floatingView?.let {
+            floatingView = null
+            it.dismissSilently()
+        }
+        if (!animate || !popup.isLaidOut) {
+            dialog.dismiss()
+            return
+        }
+        popup
+            .animate()
+            .alpha(0f)
+            .scaleX(CLOSED_SCALE)
+            .scaleY(CLOSED_SCALE)
+            .setDuration(CLOSE_DURATION_MS)
+            .setInterpolator(EMPHASIZED_ACCELERATE)
+            .withEndAction { dialog.dismiss() }
+            .start()
+    }
+
+    private fun onDismissed() {
+        isClosing = true
+        application.unregisterActivityLifecycleCallbacks(this)
+        floatingView?.let {
+            floatingView = null
+            it.dismissSilently()
+        }
+        pendingReveal?.let { handler.removeCallbacks(it) }
+        revealAnimator?.cancel()
+        lifecycleOwner.destroy()
+    }
+
+    private fun onItemClick(item: PopupData) {
+        val launcher = launcher ?: return
+        if (item.eventId != IGNORE) {
+            launcher.statsLogManager.logger().log(item.eventId)
+        }
+        item.popupAction(launcher, ItemInfo(), launcher.dragLayer)
+        close(animate = true)
+    }
+
+    /**
+     * Sets [wallpaper], first covering the screen with a screenshot of the current wallpaper and
+     * home screen so that the new one can be revealed from [center].
+     */
+    private fun setWallpaper(wallpaper: RecentWallpapers.Item, center: Point) {
+        if (isApplying.value) return
+        isApplying.value = true
+        pendingReveal?.let { handler.removeCallbacks(it) }
+        revealAnimator?.cancel()
+
+        val launcherSurface = launcher?.dragLayer?.viewRootImpl?.surfaceControl
+        val displayId = root.display?.displayId
+        if (launcherSurface == null || !launcherSurface.isValid || displayId == null) {
+            applyWallpaper(wallpaper)
+            return
+        }
+        val location = IntArray(2).also { root.getLocationOnScreen(it) }
+        val bounds =
+            Rect(location[0], location[1], location[0] + root.width, location[1] + root.height)
+        UI_HELPER_EXECUTOR.execute {
+            val screenshot = captureHomeScreen(displayId, launcherSurface, bounds)
+            MAIN_EXECUTOR.execute {
+                if (screenshot == null || isClosing) {
+                    applyWallpaper(wallpaper)
+                } else {
+                    // Sets the wallpaper once the screenshot covers the screen.
+                    val reveal =
+                        RevealView(context, screenshot, center) { applyWallpaper(wallpaper) }
+                    revealView = reveal
+                    root.addView(reveal, 0)
+                }
+            }
+        }
+    }
+
+    private fun applyWallpaper(wallpaper: RecentWallpapers.Item) {
+        RecentWallpapers.get(context).apply(wallpaper) { applied ->
+            if (applied) {
+                // Leaves the system time to show the new wallpaper, and the launcher to update.
+                val reveal = Runnable { reveal() }
+                pendingReveal = reveal
+                handler.postDelayed(
+                    reveal,
+                    if (wallpaper.isLive) LIVE_WALLPAPER_REVEAL_DELAY_MS
+                    else STATIC_WALLPAPER_REVEAL_DELAY_MS,
+                )
+            } else {
+                isApplying.value = false
+                removeRevealView()
+                close(animate = true)
+                Toast.makeText(
+                        context.applicationContext,
+                        R.string.recent_wallpaper_set_error,
+                        Toast.LENGTH_SHORT,
+                    )
+                    .show()
+            }
+        }
+    }
+
+    private fun reveal() {
+        pendingReveal = null
+        isApplying.value = false
+        val view = revealView ?: return
+        val center = view.center
+        val radius =
+            maxOf(
+                hypot(center.x.toDouble(), center.y.toDouble()),
+                hypot((root.width - center.x).toDouble(), center.y.toDouble()),
+                hypot(center.x.toDouble(), (root.height - center.y).toDouble()),
+                hypot((root.width - center.x).toDouble(), (root.height - center.y).toDouble()),
+            )
+        revealAnimator =
+            ValueAnimator.ofFloat(0f, radius.toFloat()).apply {
+                setDuration(
+                    context.resources.getInteger(android.R.integer.config_longAnimTime).toLong()
+                )
+                interpolator = REVEAL_INTERPOLATOR
+                addUpdateListener { view.radius = it.animatedValue as Float }
+                addListener(
+                    object : AnimatorListenerAdapter() {
+                        override fun onAnimationEnd(animation: Animator) {
+                            revealAnimator = null
+                            removeRevealView()
+                        }
+                    }
+                )
+                start()
+            }
+    }
+
+    private fun removeRevealView() {
+        revealView?.let { root.removeView(it) }
+        revealView = null
+    }
+
+    override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
+        if (activity is Launcher && launcher == null) launcher = activity
+    }
+
+    override fun onActivityPostCreated(activity: Activity, savedInstanceState: Bundle?) {
+        if (activity === launcher && !isClosing) attachToLauncher(activity as Launcher)
+    }
+
+    override fun onActivityStopped(activity: Activity) {
+        if (activity === launcher && !isLauncherRecreating()) close(animate = false)
+    }
+
+    override fun onActivityDestroyed(activity: Activity) {
+        if (activity !== launcher) return
+        if (!isLauncherRecreating()) close(animate = false)
+        launcher = null
+    }
+
+    override fun onActivityStarted(activity: Activity) {}
+
+    override fun onActivityResumed(activity: Activity) {}
+
+    override fun onActivityPaused(activity: Activity) {}
+
+    override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
+
+    /** The window content: places the menu next to [anchor], and closes it on outside taps. */
+    private inner class RootView(context: Context) : FrameLayout(context) {
+
+        private var hasAnimatedOpen = false
+
+        init {
+            clipChildren = false
+        }
+
+        override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+            super.onLayout(changed, left, top, right, bottom)
+            if (popup.parent !== this) return
+            val insets =
+                rootWindowInsets?.getInsets(
+                    WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
+                )
+            val margin = resources.displayMetrics.density * OptionsPopupDimens.screenMargin.value
+            val minLeft = (insets?.left ?: 0) + margin
+            val maxLeft = width - (insets?.right ?: 0) - margin - popup.measuredWidth
+            val minTop = (insets?.top ?: 0) + margin
+            val maxTop = height - (insets?.bottom ?: 0) - margin - popup.measuredHeight
+            val x: Float
+            val y: Float
+            if (anchor == null) {
+                x = (width - popup.measuredWidth) / 2f
+                y = (height - popup.measuredHeight) / 2f
+            } else {
+                // Like ArrowPopup does for a touch: starts at it, above it when there is room.
+                val location = IntArray(2).also { getLocationOnScreen(it) }
+                val anchorX = anchor.x - location[0]
+                val anchorY = anchor.y - location[1]
+                val startAligned = (anchorX - ANCHOR_OFFSET_PX).toFloat()
+                x =
+                    if (startAligned <= maxLeft) startAligned
+                    else (anchorX + ANCHOR_OFFSET_PX - popup.measuredWidth).toFloat()
+                val above = (anchorY - ANCHOR_OFFSET_PX - popup.measuredHeight).toFloat()
+                y = if (above >= minTop) above else (anchorY + ANCHOR_OFFSET_PX).toFloat()
+            }
+            val popupLeft = x.coerceIn(minLeft, maxOf(minLeft, maxLeft)).toInt()
+            val popupTop = y.coerceIn(minTop, maxOf(minTop, maxTop)).toInt()
+            popup.layout(
+                popupLeft,
+                popupTop,
+                popupLeft + popup.measuredWidth,
+                popupTop + popup.measuredHeight,
+            )
+
+            if (!hasAnimatedOpen && popup.measuredHeight > 0) {
+                hasAnimatedOpen = true
+                // Grows from the touch.
+                val location = IntArray(2).also { getLocationOnScreen(it) }
+                popup.pivotX =
+                    anchor?.let { it.x - location[0] - popupLeft }?.toFloat()
+                        ?: (popup.measuredWidth / 2f)
+                popup.pivotY =
+                    anchor?.let { it.y - location[1] - popupTop }?.toFloat()
+                        ?: (popup.measuredHeight / 2f)
+                popup.alpha = 0f
+                popup.scaleX = CLOSED_SCALE
+                popup.scaleY = CLOSED_SCALE
+                popup
+                    .animate()
+                    .alpha(1f)
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setDuration(OPEN_DURATION_MS)
+                    .setInterpolator(EMPHASIZED_DECELERATE)
+                    .start()
+            }
+        }
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            if (
+                event.actionMasked == MotionEvent.ACTION_DOWN &&
+                    (event.x < popup.left ||
+                        event.x > popup.right ||
+                        event.y < popup.top ||
+                        event.y > popup.bottom)
+            ) {
+                close(animate = true)
+            }
+            return true
+        }
+    }
+
+    private inner class PopupWindowDialog(context: Context) :
+        Dialog(context, android.R.style.Theme_Translucent_NoTitleBar) {
+
+        @Deprecated("Deprecated in Java")
+        override fun onBackPressed() {
+            close(animate = true)
+        }
+
+        override fun onWindowFocusChanged(hasFocus: Boolean) {
+            super.onWindowFocusChanged(hasFocus)
+            // E.g. the notification shade was pulled down.
+            if (!hasFocus && !isApplying.value && !isLauncherRecreating()) close(animate = true)
+        }
+    }
+
+    /** Lets the launcher close the menu like its own floating views, e.g. when going home. */
+    private inner class LauncherFloatingView(context: Context) :
+        AbstractFloatingView(context, null) {
+
+        fun open() {
+            mIsOpen = true
+        }
+
+        /** Removes this view without closing the menu. */
+        fun dismissSilently() {
+            mIsOpen = false
+            (parent as? ViewGroup)?.removeView(this)
+        }
+
+        override fun handleClose(animate: Boolean) {
+            if (!mIsOpen) return
+            mIsOpen = false
+            (parent as? ViewGroup)?.removeView(this)
+            if (floatingView === this && !isLauncherRecreating()) {
+                floatingView = null
+                this@OptionsPopupDialog.close(animate)
+            }
+        }
+
+        override fun isOfType(type: Int) = (type and TYPE_OPTIONS_POPUP) != 0
+
+        override fun onControllerInterceptTouchEvent(ev: MotionEvent) = false
+    }
+
+    /** Lifecycle for the menu's Compose content, which has no activity of its own. */
+    private class PopupLifecycleOwner : LifecycleOwner, SavedStateRegistryOwner {
+        private val registry = LifecycleRegistry(this)
+        private val savedStateController = SavedStateRegistryController.create(this)
+
+        override val lifecycle: Lifecycle
+            get() = registry
+
+        override val savedStateRegistry: SavedStateRegistry
+            get() = savedStateController.savedStateRegistry
+
+        init {
+            savedStateController.performAttach()
+            savedStateController.performRestore(null)
+            registry.currentState = Lifecycle.State.RESUMED
+        }
+
+        fun destroy() {
+            registry.currentState = Lifecycle.State.DESTROYED
+        }
+    }
+
+    /**
+     * Shows [screenshot] of the previous wallpaper and home screen, and erases it in a soft edged
+     * circle of [radius] around [center] to reveal the new wallpaper behind the window.
+     */
+    private class RevealView(
+        context: Context,
+        private val screenshot: Bitmap,
+        val center: Point,
+        private val onShown: () -> Unit,
+    ) : View(context) {
+
+        private val paint =
+            Paint().apply {
+                maskFilter =
+                    BlurMaskFilter(
+                        REVEAL_BLUR_RADIUS_DP * context.resources.displayMetrics.density,
+                        BlurMaskFilter.Blur.NORMAL,
+                    )
+                xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
+            }
+        private var isShown = false
+
+        var radius = 0f
+            set(value) {
+                field = value
+                invalidate()
+            }
+
+        override fun onDraw(canvas: Canvas) {
+            canvas.drawColor(Color.BLACK)
+            canvas.drawBitmap(screenshot, 0f, 0f, null)
+            if (!isShown) {
+                isShown = true
+                post { onShown() }
+            }
+            if (radius > 0f) {
+                canvas.drawCircle(center.x.toFloat(), center.y.toFloat(), radius, paint)
+            }
+        }
+    }
+
+    companion object {
+        private const val TAG = "OptionsPopupDialog"
+
+        private const val OPEN_DURATION_MS = 250L
+        private const val CLOSE_DURATION_MS = 150L
+        private const val CLOSED_SCALE = 0.9f
+        /** How far from the touch the menu starts, as ArrowPopup does for a touch point. */
+        private const val ANCHOR_OFFSET_PX = 20
+
+        private const val STATIC_WALLPAPER_REVEAL_DELAY_MS = 750L
+        private const val LIVE_WALLPAPER_REVEAL_DELAY_MS = 1250L
+        private const val REVEAL_BLUR_RADIUS_DP = 75f
+        private val REVEAL_INTERPOLATOR = PathInterpolator(0f, 0f, 0.7f, 1f)
+
+        /**
+         * Shows the menu for a long press at ([x], [y]) in the drag layer, or in the middle of the
+         * screen when they are negative.
+         *
+         * @return whether the menu is shown.
+         */
+        @JvmStatic
+        fun show(launcher: Launcher, x: Float, y: Float): Boolean {
+            if (launcher.display == null) return false
+            val anchor =
+                if (x < 0 || y < 0) {
+                    null
+                } else {
+                    val location = IntArray(2).also { launcher.dragLayer.getLocationOnScreen(it) }
+                    Point(x.toInt() + location[0], y.toInt() + location[1])
+                }
+            return try {
+                OptionsPopupDialog(launcher, anchor).show()
+            } catch (e: RuntimeException) {
+                Log.e(TAG, "Unable to show the options popup", e)
+                false
+            }
+        }
+
+        /**
+         * Captures the wallpaper and the launcher window, without this menu's window, within
+         * [bounds] of the display.
+         */
+        private fun captureHomeScreen(
+            displayId: Int,
+            launcherSurface: SurfaceControl,
+            bounds: Rect,
+        ): Bitmap? {
+            val wallpaperMirror =
+                try {
+                    WindowManagerGlobal.getInstance().mirrorWallpaperSurface(displayId)
+                } catch (e: RuntimeException) {
+                    Log.w(TAG, "Unable to mirror the wallpaper", e)
+                    null
+                } ?: return null
+            val launcherMirror = SurfaceControl.mirrorSurface(launcherSurface)
+            val container = SurfaceControl.Builder().setName("$TAG screenshot").build()
+            return try {
+                SurfaceControl.Transaction()
+                    .reparent(wallpaperMirror, container)
+                    .setLayer(wallpaperMirror, -1)
+                    .reparent(launcherMirror, container)
+                    .setLayer(launcherMirror, 0)
+                    .apply(/* sync= */ true)
+                ScreenCaptureInternal.captureLayers(container, bounds, /* frameScale= */ 1f)
+                    ?.asBitmap()
+            } catch (e: RuntimeException) {
+                Log.w(TAG, "Unable to capture the home screen", e)
+                null
+            } finally {
+                container.release()
+                launcherMirror.release()
+                wallpaperMirror.release()
+            }
+        }
+    }
+}

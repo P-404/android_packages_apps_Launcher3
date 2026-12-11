@@ -24,9 +24,9 @@ import android.content.Context
 import android.database.ContentObserver
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.net.Uri
 import android.util.Log
-import com.android.launcher3.R
 import com.android.launcher3.util.Executors.MAIN_EXECUTOR
 import com.android.launcher3.util.Executors.UI_HELPER_EXECUTOR
 
@@ -39,14 +39,21 @@ import com.android.launcher3.util.Executors.UI_HELPER_EXECUTOR
  */
 class RecentWallpapers private constructor(context: Context) {
 
-    /** A recent wallpaper other than the current one. */
-    class Item(val id: String, val isLive: Boolean, val title: String?, val thumbnail: Bitmap)
+    /** A recent wallpaper. */
+    class Item(
+        val id: String,
+        val isLive: Boolean,
+        val title: String?,
+        val placeholderColor: Int,
+        val thumbnail: Bitmap,
+    )
 
     private val context = context.applicationContext
+    /** Smallest side thumbnails are decoded to, enough for the widest tile of the carousel. */
     private val thumbnailSize =
-        this.context.resources.getDimensionPixelSize(R.dimen.wallpaper_carousel_item_height)
+        (THUMBNAIL_SIZE_DP * this.context.resources.displayMetrics.density).toInt()
 
-    /** The most recent wallpapers first, the current one excluded. Read on the main thread. */
+    /** The most recent wallpapers, the current one first. Read on the main thread. */
     @Volatile
     var items: List<Item> = emptyList()
         private set
@@ -112,7 +119,7 @@ class RecentWallpapers private constructor(context: Context) {
             context.contentResolver
                 .query(
                     LIST_RECENTS_URI.buildUpon().appendPath(SCREEN_HOME).build(),
-                    arrayOf(COLUMN_ID, COLUMN_COMPONENT, COLUMN_TITLE),
+                    arrayOf(COLUMN_ID, COLUMN_COMPONENT, COLUMN_TITLE, COLUMN_PLACEHOLDER_COLOR),
                     null,
                     null,
                 )
@@ -120,8 +127,7 @@ class RecentWallpapers private constructor(context: Context) {
                     val idIndex = cursor.getColumnIndexOrThrow(COLUMN_ID)
                     val componentIndex = cursor.getColumnIndex(COLUMN_COMPONENT)
                     val titleIndex = cursor.getColumnIndex(COLUMN_TITLE)
-                    // The first one is the current wallpaper.
-                    if (!cursor.moveToFirst()) return@use
+                    val colorIndex = cursor.getColumnIndex(COLUMN_PLACEHOLDER_COLOR)
                     while (cursor.moveToNext() && loaded.size < MAX_ITEMS) {
                         val id = cursor.getString(idIndex) ?: continue
                         val thumbnail = loadThumbnail(id) ?: continue
@@ -136,6 +142,9 @@ class RecentWallpapers private constructor(context: Context) {
                                     } else {
                                         null
                                     },
+                                placeholderColor =
+                                    if (colorIndex >= 0) cursor.getInt(colorIndex)
+                                    else Color.TRANSPARENT,
                                 thumbnail = thumbnail,
                             )
                     }
@@ -178,8 +187,10 @@ class RecentWallpapers private constructor(context: Context) {
     companion object {
         private const val TAG = "RecentWallpapers"
 
-        /** Thumbnails shown in the long press menu. */
+        /** Wallpapers shown in the long press menu, the current one included. */
         const val MAX_ITEMS = 4
+
+        private const val THUMBNAIL_SIZE_DP = 140
 
         // Contract of the wallpaper picker's RecentWallpapersProvider.
         private const val AUTHORITY = "com.android.wallpaper.recents"
@@ -189,6 +200,7 @@ class RecentWallpapers private constructor(context: Context) {
         private const val COLUMN_ID = "id"
         private const val COLUMN_COMPONENT = "component"
         private const val COLUMN_TITLE = "title"
+        private const val COLUMN_PLACEHOLDER_COLOR = "placeholder_color"
         private const val KEY_DESTINATION = "destination"
         private const val KEY_SET_WALLPAPER_ENTRY_POINT = "set_wallpaper_entry_point"
         private const val SCREEN_HOME = "home_screen"
