@@ -78,7 +78,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.colorResource
@@ -96,7 +95,6 @@ import com.android.launcher3.popup.ui.PopupMenuItemDimens.popupMenuItemHorizonta
 import com.android.launcher3.popup.ui.PopupMenuItemDimens.popupMenuItemIconSpacerWidth
 import com.android.launcher3.popup.ui.PopupMenuItemDimens.popupMenuItemWidth
 import com.android.launcher3.popup.ui.PopupMenuStyles
-import com.android.launcher3.util.BlurBackgroundHelper
 
 /**
  * The content of [OptionsPopupDialog], laid out as Pixel Launcher's: a column of cards, blurred
@@ -111,6 +109,7 @@ import com.android.launcher3.util.BlurBackgroundHelper
  * @param isApplying Whether a wallpaper is being set, which disables the carousel.
  * @param reveal The screenshot covering the screen while a new wallpaper is revealed, if any.
  * @param isBlurEnabled Whether the cards blur what is behind them.
+ * @param panelColor The color of the cards, over what they blur.
  * @param maxHeight The tallest the menu can be; it scrolls past that.
  * @param onItemClick Called with a tapped option.
  * @param onWallpaperClick Called with a tapped wallpaper other than the selected one, and its
@@ -125,6 +124,7 @@ fun OptionsPopupContent(
     isApplying: MutableState<Boolean>,
     reveal: State<WallpaperReveal?>,
     isBlurEnabled: Boolean,
+    panelColor: Color,
     maxHeight: Dp,
     onItemClick: (PopupData) -> Unit,
     onWallpaperClick: (RecentWallpapers.Item, Rect) -> Unit,
@@ -147,7 +147,7 @@ fun OptionsPopupContent(
     ) {
         var index = 0
         if (wallpaperItem != null) {
-            OptionsItemContainer(positionOf(index++), isBlurEnabled, reveal) {
+            OptionsItemContainer(positionOf(index++), isBlurEnabled, panelColor, reveal) {
                 Column {
                     if (wallpapers.size > 1) {
                         WallpaperCarousel(
@@ -162,7 +162,7 @@ fun OptionsPopupContent(
             }
         }
         otherItems.forEach {
-            OptionsItemContainer(positionOf(index++), isBlurEnabled, reveal) {
+            OptionsItemContainer(positionOf(index++), isBlurEnabled, panelColor, reveal) {
                 OptionsMenuItem(it, onItemClick)
             }
         }
@@ -212,11 +212,11 @@ class WallpaperReveal(val screenshot: Bitmap, val center: Point, val maskPaint: 
 private fun OptionsItemContainer(
     position: ItemPosition,
     isBlurEnabled: Boolean,
+    panelColor: Color,
     reveal: State<WallpaperReveal?>,
     content: @Composable () -> Unit,
 ) {
     val view = LocalView.current
-    val context = LocalContext.current
     val density = LocalDensity.current
     val topRadius =
         if (position == ItemPosition.TOP || position == ItemPosition.ALL) {
@@ -274,9 +274,7 @@ private fun OptionsItemContainer(
                     )
                 )
                 .then(blurModifier)
-                .background(
-                    Color(BlurBackgroundHelper.getBlurPanelColorWithSE0(context, isBlurEnabled))
-                )
+                .background(panelColor)
     ) {
         content()
     }

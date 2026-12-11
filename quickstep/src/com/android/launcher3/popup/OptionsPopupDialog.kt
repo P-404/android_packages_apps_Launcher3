@@ -40,6 +40,7 @@ import android.graphics.Rect
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.util.Property
 import android.view.ContextThemeWrapper
@@ -57,10 +58,17 @@ import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.Toast
 import android.window.ScreenCaptureInternal
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -81,6 +89,7 @@ import com.android.launcher3.logging.StatsLogManager.LauncherEvent.IGNORE
 import com.android.launcher3.model.data.ItemInfo
 import com.android.launcher3.util.Executors.MAIN_EXECUTOR
 import com.android.launcher3.util.Executors.UI_HELPER_EXECUTOR
+import com.android.launcher3.util.BlurBackgroundHelper.Companion.getBlurPanelColorWithSE0
 import com.android.launcher3.util.Themes
 import kotlin.math.hypot
 
@@ -123,6 +132,10 @@ private constructor(private var launcher: Launcher?, private val anchor: Point?)
     private val colorsGeneration = mutableIntStateOf(0)
     /** Whether the reveal waits for the launcher, recreated for the new wallpaper's colors. */
     private var revealAfterRecreate = false
+    /** The earliest time to reveal the wallpaper being set. */
+    private var revealNotBefore = 0L
+    /** Whether new colors wait for the new wallpaper to be revealed. */
+    private var hasPendingColors = false
     private var revealAnimator: Animator? = null
     private var pendingReveal: Runnable? = null
     private var isClosing = false
@@ -141,8 +154,23 @@ private constructor(private var launcher: Launcher?, private val anchor: Point?)
         val selectedWallpaperId = mutableStateOf(wallpapers.firstOrNull()?.id)
 
         popup.setContent {
+            val generation = colorsGeneration.intValue
+            val context = LocalContext.current
+            val blur = isBlurEnabled.value
+            // Fades to the new colors as the new wallpaper is revealed.
+            val panelColor by
+                animateColorAsState(
+                    remember(generation, blur) {
+                        ComposeColor(getBlurPanelColorWithSE0(context, blur))
+                    },
+                    tween(
+                        context.resources.getInteger(android.R.integer.config_longAnimTime),
+                        easing = LinearEasing,
+                    ),
+                    label = "PanelColor",
+                )
             // Composed again with the new colors once the launcher is recreated for them.
-            key(colorsGeneration.intValue) {
+            key(generation) {
                 OptionsPopupContent(
                     wallpaperItem = wallpaperItem,
                     otherItems = otherItems,
@@ -150,7 +178,8 @@ private constructor(private var launcher: Launcher?, private val anchor: Point?)
                     selectedWallpaperId = selectedWallpaperId,
                     isApplying = isApplying,
                     reveal = revealState,
-                    isBlurEnabled = isBlurEnabled.value,
+                    isBlurEnabled = blur,
+                    panelColor = panelColor,
                     maxHeight = maxHeight,
                     onItemClick = ::onItemClick,
                     onWallpaperClick = { wallpaper, bounds ->
@@ -208,6 +237,12 @@ private constructor(private var launcher: Launcher?, private val anchor: Point?)
     }
 
     private fun isLauncherRecreating() = launcher?.isChangingConfigurations == true
+
+    /**
+     * Whether the menu stays open when the launcher closes its floating views: while it is
+     * recreated, or a wallpaper is set, which can recreate it more than once.
+     */
+    private fun isKeptOpen() = isLauncherRecreating() || isApplying.value || revealView != null
 
     fun close(animate: Boolean) {
         if (isClosing) return
@@ -352,13 +387,11 @@ private constructor(private var launcher: Launcher?, private val anchor: Point?)
         RecentWallpapers.get(context).apply(wallpaper) { applied ->
             if (applied) {
                 // Leaves the system time to show the new wallpaper, and the launcher to update.
-                val reveal = Runnable { reveal() }
-                pendingReveal = reveal
-                handler.postDelayed(
-                    reveal,
+                val delay =
                     if (wallpaper.isLive) LIVE_WALLPAPER_REVEAL_DELAY_MS
-                    else STATIC_WALLPAPER_REVEAL_DELAY_MS,
-                )
+                    else STATIC_WALLPAPER_REVEAL_DELAY_MS
+                revealNotBefore = SystemClock.uptimeMillis() + delay
+                scheduleReveal(delay)
             } else {
                 isApplying.value = false
                 removeRevealView()
@@ -373,9 +406,53 @@ private constructor(private var launcher: Launcher?, private val anchor: Point?)
         }
     }
 
+    private fun scheduleReveal(delay: Long) {
+        pendingReveal?.let { handler.removeCallbacks(it) }
+        val reveal = Runnable { reveal() }
+        pendingReveal = reveal
+        handler.postDelayed(reveal, delay)
+    }
+
+    /**
+     * Reveals the new wallpaper once [launcher], recreated for its colors, has loaded and drawn
+     * its home screen; but no sooner than the wallpaper was to be revealed anyway.
+     */
+    private fun revealWhenDrawn(launcher: Launcher) {
+        val giveUpAt = SystemClock.uptimeMillis() + MAX_LAUNCHER_WAIT_MS
+        val waitForLoad =
+            object : Runnable {
+                override fun run() {
+                    if (pendingReveal !== this) return
+                    val isLoading =
+                        launcher.isWorkspaceLoading || !launcher.dragLayer.isAttachedToWindow
+                    if (isLoading && SystemClock.uptimeMillis() < giveUpAt) {
+                        handler.postDelayed(this, FRAME_POLL_MS)
+                        return
+                    }
+                    // Revealed anyway if the launcher doesn't draw.
+                    val waitForDraw = Runnable { reveal() }
+                    pendingReveal = waitForDraw
+                    handler.postDelayed(waitForDraw, MAX_LAUNCHER_WAIT_MS)
+                    launcher.dragLayer.viewTreeObserver.registerFrameCommitCallback {
+                        if (pendingReveal !== waitForDraw) return@registerFrameCommitCallback
+                        val untilDue = revealNotBefore - SystemClock.uptimeMillis()
+                        scheduleReveal(maxOf(untilDue, LAUNCHER_SETTLE_DELAY_MS))
+                    }
+                    launcher.dragLayer.invalidate()
+                }
+            }
+        pendingReveal = waitForLoad
+        handler.post(waitForLoad)
+    }
+
     private fun reveal() {
         pendingReveal = null
         isApplying.value = false
+        // The new colors come in with the new wallpaper.
+        if (hasPendingColors) {
+            hasPendingColors = false
+            colorsGeneration.intValue++
+        }
         val view = revealView ?: return
         val center = view.state.center
         val radius =
@@ -400,6 +477,8 @@ private constructor(private var launcher: Launcher?, private val anchor: Point?)
                         override fun onAnimationEnd(animation: Animator) {
                             revealAnimator = null
                             removeRevealView()
+                            // Closes now if the launcher was left while the wallpaper was set.
+                            if (launcher?.isStarted != true) close(animate = false)
                         }
                     }
                 )
@@ -423,23 +502,24 @@ private constructor(private var launcher: Launcher?, private val anchor: Point?)
         // The launcher is recreated when the theme changes, as with the new wallpaper's colors;
         // the menu outlives it, so it takes up the new colors itself.
         isBlurEnabled.value = activity.activityComponent.getBlurBackgroundHelper().isBlurEnabled()
-        colorsGeneration.intValue++
+        if (isApplying.value) {
+            hasPendingColors = true
+        } else {
+            colorsGeneration.intValue++
+        }
         if (revealAfterRecreate) {
-            // Leaves the new launcher time to draw before it is revealed.
             revealAfterRecreate = false
-            val reveal = Runnable { reveal() }
-            pendingReveal = reveal
-            handler.postDelayed(reveal, STATIC_WALLPAPER_REVEAL_DELAY_MS)
+            revealWhenDrawn(activity)
         }
     }
 
     override fun onActivityStopped(activity: Activity) {
-        if (activity === launcher && !isLauncherRecreating()) close(animate = false)
+        if (activity === launcher && !isKeptOpen()) close(animate = false)
     }
 
     override fun onActivityDestroyed(activity: Activity) {
         if (activity !== launcher) return
-        if (!isLauncherRecreating()) close(animate = false)
+        if (!isKeptOpen()) close(animate = false)
         launcher = null
     }
 
@@ -551,7 +631,7 @@ private constructor(private var launcher: Launcher?, private val anchor: Point?)
         override fun onWindowFocusChanged(hasFocus: Boolean) {
             super.onWindowFocusChanged(hasFocus)
             // E.g. the notification shade was pulled down.
-            if (!hasFocus && !isApplying.value && !isLauncherRecreating()) close(animate = true)
+            if (!hasFocus && !isKeptOpen()) close(animate = true)
         }
     }
 
@@ -573,10 +653,20 @@ private constructor(private var launcher: Launcher?, private val anchor: Point?)
             if (!mIsOpen) return
             mIsOpen = false
             (parent as? ViewGroup)?.removeView(this)
-            if (floatingView === this && !isLauncherRecreating()) {
-                floatingView = null
-                this@OptionsPopupDialog.close(animate)
+            if (floatingView !== this) return
+            if (isKeptOpen()) {
+                // Stays attached to the launcher, to close with it later.
+                this@OptionsPopupDialog.handler.post {
+                    val launcher = launcher
+                    if (floatingView === this && !isClosing && launcher != null &&
+                        !launcher.isDestroyed && !launcher.isChangingConfigurations) {
+                        attachToLauncher(launcher)
+                    }
+                }
+                return
             }
+            floatingView = null
+            this@OptionsPopupDialog.close(animate)
         }
 
         override fun isOfType(type: Int) = (type and TYPE_OPTIONS_POPUP) != 0
@@ -666,6 +756,10 @@ private constructor(private var launcher: Launcher?, private val anchor: Point?)
         private const val EXTRA_VERTICAL_SPACE_DP = 13
 
         private const val STATIC_WALLPAPER_REVEAL_DELAY_MS = 750L
+        /** How long a recreated launcher is left to settle after drawing, before it's revealed. */
+        private const val LAUNCHER_SETTLE_DELAY_MS = 100L
+        private const val FRAME_POLL_MS = 16L
+        private const val MAX_LAUNCHER_WAIT_MS = 1000L
         private const val LIVE_WALLPAPER_REVEAL_DELAY_MS = 1250L
         private const val REVEAL_BLUR_RADIUS_DP = 75f
         private val REVEAL_INTERPOLATOR = PathInterpolator(0f, 0f, 0.7f, 1f)
