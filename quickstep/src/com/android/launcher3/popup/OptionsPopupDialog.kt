@@ -114,6 +114,10 @@ private constructor(private var launcher: Launcher?, private val anchor: Point?)
     private val dialog = PopupWindowDialog(context)
     private var floatingView: LauncherFloatingView? = null
     private var revealView: RevealView? = null
+    /** The screenshot being revealed, shared with the menu's cards. */
+    private val revealState = mutableStateOf<WallpaperReveal?>(null)
+    /** Whether the reveal waits for the launcher, recreated for the new wallpaper's colors. */
+    private var revealAfterRecreate = false
     private var revealAnimator: Animator? = null
     private var pendingReveal: Runnable? = null
     private var isClosing = false
@@ -136,6 +140,7 @@ private constructor(private var launcher: Launcher?, private val anchor: Point?)
                 otherItems = otherItems,
                 wallpapers = wallpapers,
                 isApplying = isApplying,
+                reveal = revealState,
                 isBlurEnabled = isBlurEnabled,
                 maxHeight = maxHeight,
                 onItemClick = ::onItemClick,
@@ -323,10 +328,11 @@ private constructor(private var launcher: Launcher?, private val anchor: Point?)
                     applyWallpaper(wallpaper)
                 } else {
                     // Sets the wallpaper once the screenshot covers the screen.
-                    val reveal =
-                        RevealView(context, screenshot, center) { applyWallpaper(wallpaper) }
-                    revealView = reveal
-                    root.addView(reveal, 0)
+                    val state = WallpaperReveal(screenshot, center, revealMaskPaint())
+                    val view = RevealView(context, state) { applyWallpaper(wallpaper) }
+                    revealView = view
+                    revealState.value = state
+                    root.addView(view, 0)
                 }
             }
         }
@@ -361,7 +367,7 @@ private constructor(private var launcher: Launcher?, private val anchor: Point?)
         pendingReveal = null
         isApplying.value = false
         val view = revealView ?: return
-        val center = view.center
+        val center = view.state.center
         val radius =
             maxOf(
                 hypot(center.x.toDouble(), center.y.toDouble()),
@@ -375,7 +381,10 @@ private constructor(private var launcher: Launcher?, private val anchor: Point?)
                     context.resources.getInteger(android.R.integer.config_longAnimTime).toLong()
                 )
                 interpolator = REVEAL_INTERPOLATOR
-                addUpdateListener { view.radius = it.animatedValue as Float }
+                addUpdateListener {
+                    view.state.radius = it.animatedValue as Float
+                    view.invalidate()
+                }
                 addListener(
                     object : AnimatorListenerAdapter() {
                         override fun onAnimationEnd(animation: Animator) {
@@ -391,6 +400,7 @@ private constructor(private var launcher: Launcher?, private val anchor: Point?)
     private fun removeRevealView() {
         revealView?.let { root.removeView(it) }
         revealView = null
+        revealState.value = null
     }
 
     override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
@@ -398,7 +408,15 @@ private constructor(private var launcher: Launcher?, private val anchor: Point?)
     }
 
     override fun onActivityPostCreated(activity: Activity, savedInstanceState: Bundle?) {
-        if (activity === launcher && !isClosing) attachToLauncher(activity as Launcher)
+        if (activity !== launcher || isClosing) return
+        attachToLauncher(activity as Launcher)
+        if (revealAfterRecreate) {
+            // Leaves the new launcher time to draw before it is revealed.
+            revealAfterRecreate = false
+            val reveal = Runnable { reveal() }
+            pendingReveal = reveal
+            handler.postDelayed(reveal, STATIC_WALLPAPER_REVEAL_DELAY_MS)
+        }
     }
 
     override fun onActivityStopped(activity: Activity) {
@@ -417,7 +435,14 @@ private constructor(private var launcher: Launcher?, private val anchor: Point?)
 
     override fun onActivityPaused(activity: Activity) {}
 
-    override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
+    override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {
+        val reveal = pendingReveal
+        if (activity === launcher && isLauncherRecreating() && reveal != null) {
+            handler.removeCallbacks(reveal)
+            pendingReveal = null
+            revealAfterRecreate = true
+        }
+    }
 
     /** The window content: places the menu next to [anchor], and closes it on outside taps. */
     private inner class RootView(context: Context) : FrameLayout(context) {
@@ -571,39 +596,40 @@ private constructor(private var launcher: Launcher?, private val anchor: Point?)
      * Shows [screenshot] of the previous wallpaper and home screen, and erases it in a soft edged
      * circle of [radius] around [center] to reveal the new wallpaper behind the window.
      */
+    /** Erases a blurred circle, as the reveal erases the screenshot. */
+    private fun revealMaskPaint() =
+        Paint().apply {
+            maskFilter =
+                BlurMaskFilter(
+                    REVEAL_BLUR_RADIUS_DP * context.resources.displayMetrics.density,
+                    BlurMaskFilter.Blur.NORMAL,
+                )
+            xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
+        }
+
+    /** Covers the screen with [state]'s screenshot, less the circle erased from it. */
     private class RevealView(
         context: Context,
-        private val screenshot: Bitmap,
-        val center: Point,
+        val state: WallpaperReveal,
         private val onShown: () -> Unit,
     ) : View(context) {
 
-        private val paint =
-            Paint().apply {
-                maskFilter =
-                    BlurMaskFilter(
-                        REVEAL_BLUR_RADIUS_DP * context.resources.displayMetrics.density,
-                        BlurMaskFilter.Blur.NORMAL,
-                    )
-                xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
-            }
         private var isShown = false
-
-        var radius = 0f
-            set(value) {
-                field = value
-                invalidate()
-            }
 
         override fun onDraw(canvas: Canvas) {
             canvas.drawColor(Color.BLACK)
-            canvas.drawBitmap(screenshot, 0f, 0f, null)
+            canvas.drawBitmap(state.screenshot, 0f, 0f, null)
             if (!isShown) {
                 isShown = true
                 post { onShown() }
             }
-            if (radius > 0f) {
-                canvas.drawCircle(center.x.toFloat(), center.y.toFloat(), radius, paint)
+            if (state.radius > 0f) {
+                canvas.drawCircle(
+                    state.center.x.toFloat(),
+                    state.center.y.toFloat(),
+                    state.radius,
+                    state.maskPaint,
+                )
             }
         }
     }

@@ -16,7 +16,13 @@
 
 package com.android.launcher3.popup
 
+import android.graphics.Bitmap
+import android.graphics.Paint
+import android.graphics.Point
 import android.graphics.Rect
+import android.graphics.RenderEffect
+import android.graphics.RenderNode
+import android.graphics.Shader
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
@@ -50,7 +56,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -58,13 +66,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -86,16 +97,17 @@ import com.android.launcher3.popup.ui.PopupMenuStyles
 import com.android.launcher3.util.BlurBackgroundHelper
 
 /**
- * The content of [OptionsPopupDialog], laid out as Pixel Launcher's: one card, blurred when blur
- * is enabled, with the recent wallpapers on top of "Wallpaper & style", followed by the other
- * options.
+ * The content of [OptionsPopupDialog], laid out as Pixel Launcher's: a column of cards, blurred
+ * when blur is enabled, with the recent wallpapers on top of "Wallpaper & style", followed by the
+ * other options.
  *
  * @param wallpaperItem The "Wallpaper & style" option, if there is one.
  * @param otherItems The other options, in order.
  * @param wallpapers The recent wallpapers, the current one first. The carousel shows when there is
  *   more than one.
  * @param isApplying Whether a wallpaper is being set, which disables the carousel.
- * @param isBlurEnabled Whether the card blurs what is behind it.
+ * @param reveal The screenshot covering the screen while a new wallpaper is revealed, if any.
+ * @param isBlurEnabled Whether the cards blur what is behind them.
  * @param maxHeight The tallest the menu can be; it scrolls past that.
  * @param onItemClick Called with a tapped option.
  * @param onWallpaperClick Called with a tapped wallpaper other than the selected one, and its
@@ -107,56 +119,135 @@ fun OptionsPopupContent(
     otherItems: List<PopupData>,
     wallpapers: List<RecentWallpapers.Item>,
     isApplying: MutableState<Boolean>,
+    reveal: State<WallpaperReveal?>,
     isBlurEnabled: Boolean,
     maxHeight: Dp,
     onItemClick: (PopupData) -> Unit,
     onWallpaperClick: (RecentWallpapers.Item, Rect) -> Unit,
 ) {
+    val cardCount = otherItems.size + if (wallpaperItem != null) 1 else 0
+    fun positionOf(index: Int) =
+        when {
+            cardCount == 1 -> ItemPosition.ALL
+            index == 0 -> ItemPosition.TOP
+            index == cardCount - 1 -> ItemPosition.BOTTOM
+            else -> ItemPosition.MIDDLE
+        }
     Column(
         modifier =
             Modifier.widthIn(max = OptionsPopupDimens.width)
                 .heightIn(max = maxHeight)
                 .verticalScroll(rememberScrollState())
-                .padding(vertical = OptionsPopupDimens.contentSpacerHeight)
+                .padding(vertical = OptionsPopupDimens.contentSpacerHeight),
+        verticalArrangement = Arrangement.spacedBy(OptionsPopupDimens.contentSpacerHeight),
     ) {
-        OptionsItemContainer(isBlurEnabled) {
-            Column(modifier = Modifier.padding(bottom = OptionsPopupDimens.contentBottomPadding)) {
-                if (wallpaperItem != null) {
+        var index = 0
+        if (wallpaperItem != null) {
+            OptionsItemContainer(positionOf(index++), isBlurEnabled, reveal) {
+                Column {
                     if (wallpapers.size > 1) {
                         WallpaperCarousel(wallpapers, isApplying.value, onWallpaperClick)
                     }
                     OptionsMenuItem(wallpaperItem, onItemClick)
                 }
-                otherItems.forEach { OptionsMenuItem(it, onItemClick) }
+            }
+        }
+        otherItems.forEach {
+            OptionsItemContainer(positionOf(index++), isBlurEnabled, reveal) {
+                OptionsMenuItem(it, onItemClick)
             }
         }
     }
 }
 
-/** The card of the menu, which blurs what is behind it when blur is enabled. */
+/** Where a card is in the menu, which decides which of its corners are rounded. */
+enum class ItemPosition {
+    TOP,
+    MIDDLE,
+    BOTTOM,
+    ALL,
+}
+
+/**
+ * The screenshot of the old wallpaper and home screen that covers the screen while a new wallpaper
+ * is set, and is then erased from [center] outwards.
+ *
+ * The cards blur what is behind the menu's window, which shows the new wallpaper before the
+ * screenshot is erased; so they draw a blurred copy of the screenshot too, erased in the same way.
+ */
+class WallpaperReveal(val screenshot: Bitmap, val center: Point, val maskPaint: Paint) {
+    /** The radius of the circle erased from the screenshot. */
+    var radius by mutableFloatStateOf(0f)
+
+    private var blurredScreenshot: RenderNode? = null
+
+    /** The screenshot blurred by [blurRadius], as the cards blur what is behind them. */
+    fun blurredScreenshot(blurRadius: Float): RenderNode =
+        blurredScreenshot
+            ?: RenderNode("WallpaperRevealBlur")
+                .apply {
+                    setPosition(0, 0, screenshot.width, screenshot.height)
+                    setRenderEffect(
+                        RenderEffect.createBlurEffect(blurRadius, blurRadius, Shader.TileMode.CLAMP)
+                    )
+                    val canvas = beginRecording()
+                    canvas.drawColor(android.graphics.Color.BLACK)
+                    canvas.drawBitmap(screenshot, 0f, 0f, null)
+                    endRecording()
+                }
+                .also { blurredScreenshot = it }
+}
+
+/** A card of the menu, which blurs what is behind it when blur is enabled. */
 @Composable
-private fun OptionsItemContainer(isBlurEnabled: Boolean, content: @Composable () -> Unit) {
+private fun OptionsItemContainer(
+    position: ItemPosition,
+    isBlurEnabled: Boolean,
+    reveal: State<WallpaperReveal?>,
+    content: @Composable () -> Unit,
+) {
     val view = LocalView.current
     val context = LocalContext.current
     val density = LocalDensity.current
-    val cornerRadius = with(density) { OptionsPopupDimens.cornerRadius.toPx() }
+    val topRadius =
+        if (position == ItemPosition.TOP || position == ItemPosition.ALL) {
+            OptionsPopupDimens.cornerRadius
+        } else {
+            OptionsPopupDimens.innerCornerRadius
+        }
+    val bottomRadius =
+        if (position == ItemPosition.BOTTOM || position == ItemPosition.ALL) {
+            OptionsPopupDimens.cornerRadius
+        } else {
+            OptionsPopupDimens.innerCornerRadius
+        }
+    val topRadiusPx = with(density) { topRadius.toPx() }
+    val bottomRadiusPx = with(density) { bottomRadius.toPx() }
     val blurRadius = with(density) { OptionsPopupDimens.blurRadius.toPx() }
     val blurDrawable = remember {
         view.viewRootImpl?.createBackgroundBlurDrawable()?.apply {
             setBlurRadius(blurRadius.toInt())
-            setCornerRadius(cornerRadius, cornerRadius, cornerRadius, cornerRadius)
+            setCornerRadius(topRadiusPx, topRadiusPx, bottomRadiusPx, bottomRadiusPx)
             setVisible(false, false)
         }
     }
+    var positionInWindow by remember { mutableStateOf(Offset.Zero) }
     val blurModifier =
         if (isBlurEnabled) {
-            Modifier.drawBehind {
-                blurDrawable?.let {
-                    it.setVisible(true, false)
-                    it.setBounds(0, 0, size.width.toInt(), size.height.toInt())
-                    drawIntoCanvas { canvas -> it.draw(canvas.nativeCanvas) }
+            Modifier.onGloballyPositioned { positionInWindow = it.positionInWindow() }
+                .drawBehind {
+                    drawIntoCanvas { canvas ->
+                        val nativeCanvas = canvas.nativeCanvas
+                        blurDrawable?.let {
+                            it.setVisible(true, false)
+                            it.setBounds(0, 0, size.width.toInt(), size.height.toInt())
+                            it.draw(nativeCanvas)
+                        }
+                        reveal.value?.let {
+                            drawReveal(nativeCanvas, it, positionInWindow, blurRadius)
+                        }
+                    }
                 }
-            }
         } else {
             SideEffect { blurDrawable?.setVisible(false, false) }
             Modifier
@@ -164,7 +255,14 @@ private fun OptionsItemContainer(isBlurEnabled: Boolean, content: @Composable ()
     Box(
         modifier =
             Modifier.fillMaxWidth()
-                .clip(RoundedCornerShape(OptionsPopupDimens.cornerRadius))
+                .clip(
+                    RoundedCornerShape(
+                        topStart = topRadius,
+                        topEnd = topRadius,
+                        bottomStart = bottomRadius,
+                        bottomEnd = bottomRadius,
+                    )
+                )
                 .then(blurModifier)
                 .background(
                     Color(BlurBackgroundHelper.getBlurPanelColorWithSE0(context, isBlurEnabled))
@@ -172,6 +270,28 @@ private fun OptionsItemContainer(isBlurEnabled: Boolean, content: @Composable ()
     ) {
         content()
     }
+}
+
+/** Draws what the blur would show of [reveal]'s screenshot behind a card at [cardPosition]. */
+private fun DrawScope.drawReveal(
+    canvas: android.graphics.Canvas,
+    reveal: WallpaperReveal,
+    cardPosition: Offset,
+    blurRadius: Float,
+) {
+    if (!canvas.isHardwareAccelerated) return
+    val count = canvas.saveLayer(0f, 0f, size.width, size.height, null)
+    canvas.translate(-cardPosition.x, -cardPosition.y)
+    canvas.drawRenderNode(reveal.blurredScreenshot(blurRadius))
+    if (reveal.radius > 0f) {
+        canvas.drawCircle(
+            reveal.center.x.toFloat(),
+            reveal.center.y.toFloat(),
+            reveal.radius,
+            reveal.maskPaint,
+        )
+    }
+    canvas.restoreToCount(count)
 }
 
 /** An option, as PopupMenuItem shows them on a blurred menu. */
@@ -327,12 +447,12 @@ private fun WallpaperTile(
 object OptionsPopupDimens {
     val width = 348.dp
     val cornerRadius = 32.dp
+    val innerCornerRadius = 4.dp
     val blurRadius = 34.dp
     val contentSpacerHeight = 2.dp
-    val contentBottomPadding = 6.dp
     val itemCornerRadius = 24.dp
     val itemIconSize = 24.dp
-    val carouselHeight = 80.dp
+    val carouselHeight = 120.dp
     val carouselTopPadding = 16.dp
     val carouselBottomPadding = 8.dp
     val carouselHorizontalPadding = 16.dp
