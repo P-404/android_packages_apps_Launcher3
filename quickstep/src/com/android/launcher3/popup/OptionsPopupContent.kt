@@ -50,10 +50,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
@@ -105,6 +107,7 @@ import com.android.launcher3.util.BlurBackgroundHelper
  * @param otherItems The other options, in order.
  * @param wallpapers The recent wallpapers, the current one first. The carousel shows when there is
  *   more than one.
+ * @param selectedWallpaperId The wallpaper checked in the carousel.
  * @param isApplying Whether a wallpaper is being set, which disables the carousel.
  * @param reveal The screenshot covering the screen while a new wallpaper is revealed, if any.
  * @param isBlurEnabled Whether the cards blur what is behind them.
@@ -118,6 +121,7 @@ fun OptionsPopupContent(
     wallpaperItem: PopupData?,
     otherItems: List<PopupData>,
     wallpapers: List<RecentWallpapers.Item>,
+    selectedWallpaperId: MutableState<String?>,
     isApplying: MutableState<Boolean>,
     reveal: State<WallpaperReveal?>,
     isBlurEnabled: Boolean,
@@ -146,7 +150,12 @@ fun OptionsPopupContent(
             OptionsItemContainer(positionOf(index++), isBlurEnabled, reveal) {
                 Column {
                     if (wallpapers.size > 1) {
-                        WallpaperCarousel(wallpapers, isApplying.value, onWallpaperClick)
+                        WallpaperCarousel(
+                            wallpapers,
+                            selectedWallpaperId,
+                            isApplying.value,
+                            onWallpaperClick,
+                        )
                     }
                     OptionsMenuItem(wallpaperItem, onItemClick)
                 }
@@ -231,6 +240,7 @@ private fun OptionsItemContainer(
             setVisible(false, false)
         }
     }
+    DisposableEffect(blurDrawable) { onDispose { blurDrawable?.setVisible(false, false) } }
     var positionInWindow by remember { mutableStateOf(Offset.Zero) }
     val blurModifier =
         if (isBlurEnabled) {
@@ -347,10 +357,10 @@ private fun OptionsMenuItem(item: PopupData, onClick: (PopupData) -> Unit) {
 @Composable
 private fun WallpaperCarousel(
     wallpapers: List<RecentWallpapers.Item>,
+    selectedId: MutableState<String?>,
     isApplying: Boolean,
     onClick: (RecentWallpapers.Item, Rect) -> Unit,
 ) {
-    var selectedId by remember { mutableStateOf(wallpapers.first().id) }
     Row(
         modifier =
             Modifier.fillMaxWidth()
@@ -364,7 +374,7 @@ private fun WallpaperCarousel(
         verticalAlignment = Alignment.Top,
     ) {
         wallpapers.forEachIndexed { index, wallpaper ->
-            val isSelected = wallpaper.id == selectedId
+            val isSelected = wallpaper.id == selectedId.value
             val weight by
                 animateFloatAsState(
                     if (isSelected) OptionsPopupDimens.SELECTED_WEIGHT else 1f,
@@ -381,10 +391,11 @@ private fun WallpaperCarousel(
                             wallpapers.size,
                         ),
                 isSelected = isSelected,
+                isApplying = isSelected && isApplying,
                 enabled = !isApplying,
                 onClick = {
                     if (!isSelected) {
-                        selectedId = wallpaper.id
+                        selectedId.value = wallpaper.id
                         onClick(wallpaper, bounds)
                     }
                 },
@@ -404,6 +415,7 @@ private fun WallpaperTile(
     wallpaper: RecentWallpapers.Item,
     description: String,
     isSelected: Boolean,
+    isApplying: Boolean,
     enabled: Boolean,
     onClick: () -> Unit,
     modifier: Modifier,
@@ -432,12 +444,20 @@ private fun WallpaperTile(
                         .background(colorResource(android.R.color.system_accent1_300), CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_wallpaper_selected),
-                    contentDescription = null,
-                    modifier = Modifier.size(OptionsPopupDimens.checkSize),
-                    tint = colorResource(android.R.color.system_accent1_900),
-                )
+                if (isApplying) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(OptionsPopupDimens.progressSize),
+                        color = colorResource(android.R.color.system_accent1_900),
+                        strokeWidth = OptionsPopupDimens.progressStrokeWidth,
+                    )
+                } else {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_wallpaper_selected),
+                        contentDescription = null,
+                        modifier = Modifier.size(OptionsPopupDimens.checkSize),
+                        tint = colorResource(android.R.color.system_accent1_900),
+                    )
+                }
             }
         }
     }
@@ -460,6 +480,8 @@ object OptionsPopupDimens {
     val tileCornerRadius = 26.dp
     val checkBackgroundSize = 42.dp
     val checkSize = 20.dp
+    val progressSize = 24.dp
+    val progressStrokeWidth = 2.dp
     /** Size of the area around a touch that the menu opens next to. */
     val anchorSize = 32.dp
     /** Space kept free above and below the menu. */

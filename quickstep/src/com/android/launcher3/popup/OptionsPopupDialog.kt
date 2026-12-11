@@ -57,6 +57,8 @@ import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.Toast
 import android.window.ScreenCaptureInternal
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.unit.dp
@@ -116,6 +118,9 @@ private constructor(private var launcher: Launcher?, private val anchor: Point?)
     private var revealView: RevealView? = null
     /** The screenshot being revealed, shared with the menu's cards. */
     private val revealState = mutableStateOf<WallpaperReveal?>(null)
+    private val isBlurEnabled = mutableStateOf(false)
+    /** Changes when the menu must be composed again, to pick up new wallpaper colors. */
+    private val colorsGeneration = mutableIntStateOf(0)
     /** Whether the reveal waits for the launcher, recreated for the new wallpaper's colors. */
     private var revealAfterRecreate = false
     private var revealAnimator: Animator? = null
@@ -132,22 +137,27 @@ private constructor(private var launcher: Launcher?, private val anchor: Point?)
         val wallpapers = RecentWallpapers.get(launcher).items
         val configuration = launcher.resources.configuration
         val maxHeight = configuration.screenHeightDp.dp - OptionsPopupDimens.screenMargin * 2
-        val isBlurEnabled = launcher.activityComponent.getBlurBackgroundHelper().isBlurEnabled()
+        isBlurEnabled.value = launcher.activityComponent.getBlurBackgroundHelper().isBlurEnabled()
+        val selectedWallpaperId = mutableStateOf(wallpapers.firstOrNull()?.id)
 
         popup.setContent {
-            OptionsPopupContent(
-                wallpaperItem = wallpaperItem,
-                otherItems = otherItems,
-                wallpapers = wallpapers,
-                isApplying = isApplying,
-                reveal = revealState,
-                isBlurEnabled = isBlurEnabled,
-                maxHeight = maxHeight,
-                onItemClick = ::onItemClick,
-                onWallpaperClick = { wallpaper, bounds ->
-                    setWallpaper(wallpaper, Point(bounds.centerX(), bounds.centerY()))
-                },
-            )
+            // Composed again with the new colors once the launcher is recreated for them.
+            key(colorsGeneration.intValue) {
+                OptionsPopupContent(
+                    wallpaperItem = wallpaperItem,
+                    otherItems = otherItems,
+                    wallpapers = wallpapers,
+                    selectedWallpaperId = selectedWallpaperId,
+                    isApplying = isApplying,
+                    reveal = revealState,
+                    isBlurEnabled = isBlurEnabled.value,
+                    maxHeight = maxHeight,
+                    onItemClick = ::onItemClick,
+                    onWallpaperClick = { wallpaper, bounds ->
+                        setWallpaper(wallpaper, Point(bounds.centerX(), bounds.centerY()))
+                    },
+                )
+            }
         }
         root.addView(
             popup,
@@ -410,6 +420,10 @@ private constructor(private var launcher: Launcher?, private val anchor: Point?)
     override fun onActivityPostCreated(activity: Activity, savedInstanceState: Bundle?) {
         if (activity !== launcher || isClosing) return
         attachToLauncher(activity as Launcher)
+        // The launcher is recreated when the theme changes, as with the new wallpaper's colors;
+        // the menu outlives it, so it takes up the new colors itself.
+        isBlurEnabled.value = activity.activityComponent.getBlurBackgroundHelper().isBlurEnabled()
+        colorsGeneration.intValue++
         if (revealAfterRecreate) {
             // Leaves the new launcher time to draw before it is revealed.
             revealAfterRecreate = false
