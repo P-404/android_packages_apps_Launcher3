@@ -80,6 +80,8 @@ public abstract class AbstractStateChangeTouchController
     private float mDisplacementShift;
     private boolean mCanBlockFling;
     private boolean mAllAppsOvershootStarted;
+    // How far past the end all apps has been pulled, so each move pulls by the change only.
+    private float mAllAppsOvershoot;
 
     public AbstractStateChangeTouchController(Launcher l, SingleAxisSwipeDetector.Direction dir) {
         mLauncher = l;
@@ -208,6 +210,7 @@ public abstract class AbstractStateChangeTouchController
             mCurrentAnimation.pause();
             mStartProgress = mCurrentAnimation.getProgressFraction();
         }
+        mAllAppsOvershoot = 0;
         mCanBlockFling = mFromState == NORMAL;
         mFlingBlockCheck.unblockFling();
     }
@@ -217,6 +220,7 @@ public abstract class AbstractStateChangeTouchController
         float deltaProgress = mProgressMultiplier * (displacement - mDisplacementShift);
         float progress = deltaProgress + mStartProgress;
         updateProgress(progress);
+        float overshoot = 0;
         boolean isDragTowardPositive = mSwipeDirection.isPositive(
                 displacement - mDisplacementShift);
         if (progress <= 0) {
@@ -228,7 +232,7 @@ public abstract class AbstractStateChangeTouchController
             }
             if (mFromState == LauncherState.ALL_APPS) {
                 mAllAppsOvershootStarted = true;
-                mLauncher.getAppsView().onPull(-progress , -progress);
+                overshoot = -progress;
             }
         } else if (progress >= 1) {
             if (reinitCurrentAnimation(true, isDragTowardPositive)) {
@@ -240,12 +244,16 @@ public abstract class AbstractStateChangeTouchController
             if (mToState == LauncherState.ALL_APPS) {
                 mAllAppsOvershootStarted = true;
                 // 1f, value when all apps container hit the top
-                mLauncher.getAppsView().onPull(progress - 1f, progress - 1f);
+                overshoot = progress - 1f;
             }
 
         } else {
             mFlingBlockCheck.onEvent();
 
+        }
+        if (overshoot != mAllAppsOvershoot) {
+            mLauncher.getAppsView().onPull(overshoot - mAllAppsOvershoot, overshoot);
+            mAllAppsOvershoot = overshoot;
         }
 
         return true;
@@ -365,6 +373,7 @@ public abstract class AbstractStateChangeTouchController
         anim.setFloatValues(startProgress, endProgress);
         updateSwipeCompleteAnimation(anim, duration, targetState, velocity, fling);
         mCurrentAnimation.dispatchOnStart();
+        mAllAppsOvershoot = 0;
         if (targetState == LauncherState.ALL_APPS) {
             if (mAllAppsOvershootStarted) {
                 mLauncher.getAppsView().onRelease();
