@@ -104,6 +104,11 @@ public class SpringRelativeLayout extends RelativeLayout {
             if (direction == DIRECTION_TOP) {
                 return new EdgeEffectProxy(getContext(), mEdgeGlowTop);
             }
+            if (direction == DIRECTION_BOTTOM) {
+                // Move the whole container at the bottom too, so a bounce doesn't slide the list
+                // under the views above it.
+                return new EdgeEffectProxy(getContext(), mEdgeGlowBottom);
+            }
             return super.createEdgeEffect(view, direction);
         }
     }
@@ -144,6 +149,18 @@ public class SpringRelativeLayout extends RelativeLayout {
         public void onPull(float deltaDistance, float displacement) {
             mParent.onPull(deltaDistance, displacement);
             invalidateParentScrollEffect();
+        }
+
+        @Override
+        public float onPullDistance(float deltaDistance, float displacement) {
+            float consumed = mParent.onPullDistance(deltaDistance, displacement);
+            invalidateParentScrollEffect();
+            return consumed;
+        }
+
+        @Override
+        public float getDistance() {
+            return mParent.getDistance();
         }
 
         @Override
