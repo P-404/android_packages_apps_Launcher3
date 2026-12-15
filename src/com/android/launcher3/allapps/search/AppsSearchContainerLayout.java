@@ -19,11 +19,18 @@ import static com.android.launcher3.Utilities.prefixTextWithIcon;
 
 import android.content.Context;
 import android.content.Intent;
+import android.content.res.ColorStateList;
 import android.graphics.Rect;
+import android.graphics.RenderEffect;
+import android.graphics.Shader;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
 import android.text.Selection;
 import android.text.SpannableStringBuilder;
 import android.text.method.TextKeyListener;
 import android.util.AttributeSet;
+import android.util.TypedValue;
+import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.ViewGroup.MarginLayoutParams;
 
@@ -32,12 +39,14 @@ import com.android.launcher3.Insettable;
 import com.android.launcher3.R;
 import com.android.launcher3.Utilities;
 import com.android.launcher3.allapps.ActivityAllAppsContainerView;
+import com.android.launcher3.allapps.AllAppsGlassColors;
 import com.android.launcher3.allapps.AllAppsStore;
 import com.android.launcher3.allapps.BaseAllAppsAdapter.AdapterItem;
 import com.android.launcher3.allapps.PrivateProfileManager;
 import com.android.launcher3.allapps.SearchUiManager;
 import com.android.launcher3.search.SearchCallback;
 import com.android.launcher3.util.ApiWrapper;
+import com.android.launcher3.util.Themes;
 import com.android.launcher3.views.ActivityContext;
 
 import java.util.ArrayList;
@@ -54,6 +63,15 @@ public class AppsSearchContainerLayout extends ExtendedEditText
     private final SpannableStringBuilder mSearchQueryBuilder;
 
     private ActivityAllAppsContainerView<?> mAppsView;
+
+    // 404: the look from the layout, restored when the glass drawer's look is turned off.
+    private boolean mGlassStyle;
+    private Drawable mDefaultBackground;
+    private int mDefaultGravity;
+    private int mDefaultPaddingStart, mDefaultPaddingTop, mDefaultPaddingEnd,
+            mDefaultPaddingBottom;
+    private ColorStateList mDefaultTextColors;
+    private ColorStateList mDefaultHintColors;
 
     public AppsSearchContainerLayout(Context context) {
         this(context, null);
@@ -93,6 +111,75 @@ public class AppsSearchContainerLayout extends ExtendedEditText
         mSearchBarController.initialize(
                 new DefaultAppSearchAlgorithm(getContext(), mLauncher.getUiExecutor(), true),
                 this, mLauncher, this);
+    }
+
+    /**
+     * 404: the glass drawer's search bar, a frosted pill on the wallpaper like OnePlus's: a
+     * search icon and the hint at its start, in the drawer's text color (AllAppsGlassColors).
+     */
+    public void setGlassStyle(boolean glass) {
+        if (glass == mGlassStyle) {
+            return;
+        }
+        if (glass) {
+            mDefaultBackground = getBackground();
+            mDefaultGravity = getGravity();
+            mDefaultPaddingStart = getPaddingStart();
+            mDefaultPaddingTop = getPaddingTop();
+            mDefaultPaddingEnd = getPaddingEnd();
+            mDefaultPaddingBottom = getPaddingBottom();
+            mDefaultTextColors = getTextColors();
+            mDefaultHintColors = getHintTextColors();
+
+            int textColor = AllAppsGlassColors.getTextColor(getContext());
+            int hintColor = (textColor & 0x00FFFFFF) | 0xAD000000;
+            GradientDrawable pill = new GradientDrawable();
+            pill.setShape(GradientDrawable.RECTANGLE);
+            pill.setCornerRadius(dp(GLASS_HEIGHT_DP / 2));
+            pill.setColor(AllAppsGlassColors.getSurface(getContext()));
+            setBackground(pill);
+
+            Drawable icon = getContext().getDrawable(R.drawable.ic_allapps_search).mutate();
+            int iconSize = Math.round(dp(17));
+            icon.setBounds(0, 0, iconSize, iconSize);
+            icon.setTintList(ColorStateList.valueOf(hintColor));
+            setCompoundDrawablesRelative(icon, null, null, null);
+            setCompoundDrawablePadding(Math.round(dp(11)));
+            setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            setPaddingRelative(Math.round(dp(14)), 0, Math.round(dp(14)), 0);
+            setTextColor(textColor);
+            setHintTextColor(hintColor);
+
+            // What scrolls under it shows only as soft color, like OnePlus's: blurred behind it
+            // alone, in its rounded shape.
+            float radius = (dp(GLASS_UNDER_SIGMA_DP) - 0.5f) / 0.57735f;
+            ApiWrapper.INSTANCE.get(getContext()).setBackdropRenderEffect(this,
+                    RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP));
+            setClipToOutline(true);
+        } else {
+            ApiWrapper.INSTANCE.get(getContext()).setBackdropRenderEffect(this, null);
+            setClipToOutline(false);
+            setBackground(mDefaultBackground);
+            setCompoundDrawablesRelative(null, null, null, null);
+            setCompoundDrawablePadding(0);
+            setGravity(mDefaultGravity);
+            setPaddingRelative(mDefaultPaddingStart, mDefaultPaddingTop, mDefaultPaddingEnd,
+                    mDefaultPaddingBottom);
+            setTextColor(mDefaultTextColors);
+            setHintTextColor(mDefaultHintColors);
+        }
+        mGlassStyle = glass;
+    }
+
+    /** The glass search bar's height: the home screen's Google search bar's. */
+    public static final float GLASS_HEIGHT_DP = 48;
+    // The blur of what shows under it, as measured on OnePlus's: a 14dp sigma (RenderEffect's
+    // radius from it as HWUI converts them, sigma = 0.57735r + 0.5).
+    private static final float GLASS_UNDER_SIGMA_DP = 14;
+
+    private float dp(float dp) {
+        return TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP, dp, getResources().getDisplayMetrics());
     }
 
     @Override

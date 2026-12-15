@@ -54,8 +54,10 @@ import android.view.LayoutInflater;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 import android.view.ViewOutlineProvider;
 import android.view.WindowInsets;
+import android.view.WindowInsetsAnimation;
 import android.widget.Button;
 import android.widget.RelativeLayout;
 
@@ -79,6 +81,7 @@ import com.android.launcher3.R;
 import com.android.launcher3.Utilities;
 import com.android.launcher3.allapps.BaseAllAppsAdapter.AdapterItem;
 import com.android.launcher3.allapps.search.AllAppsSearchUiDelegate;
+import com.android.launcher3.allapps.search.AppsSearchContainerLayout;
 import com.android.launcher3.allapps.search.SearchAdapterProvider;
 import com.android.launcher3.config.FeatureFlags;
 import com.android.launcher3.keyboard.FocusedItemDecorator;
@@ -88,6 +91,7 @@ import com.android.launcher3.model.data.ItemInfo;
 import com.android.launcher3.model.repository.StringCacheRepository;
 import com.android.launcher3.pm.UserCache;
 import com.android.launcher3.recyclerview.AllAppsRecyclerViewPool;
+import com.android.launcher3.util.ApiWrapper;
 import com.android.launcher3.util.ItemInfoMatcher;
 import com.android.launcher3.util.Preconditions;
 import com.android.launcher3.util.Themes;
@@ -180,6 +184,23 @@ public class ActivityAllAppsContainerView<T extends Context & ActivityContext>
     private SearchRecyclerView mSearchRecyclerView;
     protected SearchAdapterProvider<?> mMainAdapterProvider;
     private View mBottomSheetHandleArea;
+
+    // 404: the drawer with no sheet behind it, on the blurred wallpaper alone: its lists and
+    // header reach to its top and bottom and fade there (isGlassEnabled).
+    private boolean mGlassApplied;
+    // The keyboard's height over the window's bottom, as laid out for.
+    private int mGlassImeBottom;
+    private final AllAppsGlassEdges mGlassEdges = new AllAppsGlassEdges();
+    // Whether this draw fades the lists and header (drawChild).
+    private boolean mGlassDrawing;
+    private View mGlassAppsContainer;
+    // The search bar moves by translation too (the keyboard): the bands follow before each frame.
+    private final ViewTreeObserver.OnPreDrawListener mGlassEdgesUpdater = () -> {
+        if (updateGlassEdges()) {
+            invalidate();
+        }
+        return true;
+    };
     private boolean mHasWorkApps;
     private boolean mHasPrivateApps;
     private float[] mBottomSheetCornerRadii;
@@ -349,12 +370,14 @@ public class ActivityAllAppsContainerView<T extends Context & ActivityContext>
             mSearchUiDelegate.onInitializeSearchBar();
         }
         mActivityContext.addOnDeviceProfileChangeListener(this);
+        getViewTreeObserver().addOnPreDrawListener(mGlassEdgesUpdater);
     }
 
     @Override
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
         mActivityContext.removeOnDeviceProfileChangeListener(this);
+        getViewTreeObserver().removeOnPreDrawListener(mGlassEdgesUpdater);
     }
 
     public SearchUiManager getSearchUiManager() {
@@ -1235,20 +1258,323 @@ public class ActivityAllAppsContainerView<T extends Context & ActivityContext>
     @Override
     public WindowInsets dispatchApplyWindowInsets(WindowInsets insets) {
         mNavBarScrimHeight = computeNavBarScrimHeight(insets);
+        // The glass search bar sits above the keyboard (getGlassSearchBottomMargin).
+        int imeBottom = insets.getInsets(WindowInsets.Type.ime()).bottom;
+        if (imeBottom != mGlassImeBottom) {
+            mGlassImeBottom = imeBottom;
+            if (isGlassEnabled()) {
+                requestLayout();
+            }
+        }
         applyAdapterSideAndBottomPaddings(mActivityContext.getDeviceProfile());
         return super.dispatchApplyWindowInsets(insets);
     }
 
+    /**
+     * 404: whether the drawer shows with no sheet behind it, on the blurred wallpaper alone, like
+     * OnePlus's: its apps fade as they scroll under the status bar and under a frosted search bar
+     * held at the bottom (AllAppsGlassEdges).
+     */
+    public boolean isGlassEnabled() {
+        return false;
+    }
+
+    // Measured on OnePlus's drawer. Top: the apps start 12dp below the status bar, are clear from
+    // 48dp below it, 30% there 40dp up and gone at the top. Bottom: the search bar 16dp from the
+    // sides and 8dp above the nav bar or the keyboard; the apps clear till 38dp above it and 24%
+    // at its top (OnePlus's mask), fading on under it (AllAppsGlassEdges), where its backdrop blur
+    // softens them.
+    private static final float GLASS_CONTENT_TOP_DP = 12;
+    private static final float GLASS_TOP_ANCHOR_DP = 8;
+    private static final float GLASS_TOP_FADE_DP = 40;
+    private static final float GLASS_SEARCH_SIDE_DP = 16;
+    private static final float GLASS_SEARCH_GAP_DP = 8;
+    private static final float GLASS_BOTTOM_FADE_DP = 38;
+
+    private int glassPx(float dp) {
+        return Math.round(dp * getResources().getDisplayMetrics().density);
+    }
+
+    /** The search bar's bottom margin: above the nav bar, or the keyboard when it's up. */
+    private int getGlassSearchBottomMargin() {
+        return Math.max(mInsets.bottom, mGlassImeBottom) + glassPx(GLASS_SEARCH_GAP_DP);
+    }
+
+    @Override
+    protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+        applyGlassLayout();
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+    }
+
+    /**
+     * Lays the lists and the header out from the drawer's top, their content kept below the
+     * status bar by a top inset, so they scroll on under it; and the search bar at the bottom,
+     * the lists' ends kept above it by a bottom inset. Where they pass under either, they fade
+     * (updateGlassEdges).
+     */
+    private void applyGlassLayout() {
+        boolean glass = isGlassEnabled();
+        if (glass != mGlassApplied) {
+            applyGlassRules(glass);
+            mGlassApplied = glass;
+        } else if (!glass) {
+            return;
+        }
+        int contentTop = 0;
+        int bottomZone = 0;
+        int scrollerTop = getResources().getDimensionPixelSize(
+                R.dimen.all_apps_header_bottom_padding);
+        int scrollerBottom = 0;
+        if (glass) {
+            // setupHeader and rebindAdapters lay them out below the search bar again.
+            View apps = getAppsRecyclerViewContainer();
+            View search = getSearchRecyclerView();
+            ensureGlassTopRule(mHeader);
+            ensureGlassTopRule(apps);
+            ensureGlassTopRule(search);
+            setTopMargin(mHeader, -getPaddingTop());
+            setTopMargin(apps, -getPaddingTop());
+            setTopMargin(search, -getPaddingTop());
+
+            int searchHeight = glassPx(AppsSearchContainerLayout.GLASS_HEIGHT_DP);
+            int searchBottomMargin = getGlassSearchBottomMargin();
+            RelativeLayout.LayoutParams lp =
+                    (RelativeLayout.LayoutParams) mSearchContainer.getLayoutParams();
+            lp.height = searchHeight;
+            lp.setMarginStart(glassPx(GLASS_SEARCH_SIDE_DP));
+            lp.setMarginEnd(glassPx(GLASS_SEARCH_SIDE_DP));
+            lp.bottomMargin = searchBottomMargin;
+
+            contentTop = mInsets.top + glassPx(GLASS_CONTENT_TOP_DP);
+            bottomZone = searchBottomMargin + searchHeight + glassPx(GLASS_BOTTOM_FADE_DP);
+            scrollerTop += contentTop;
+            // Its track already ends above the nav bar (getScrollBarMarginBottom).
+            scrollerBottom = Math.max(0, searchBottomMargin + searchHeight
+                    + glassPx(GLASS_SEARCH_GAP_DP) - mInsets.bottom);
+        }
+        mHeader.setGlassInset(contentTop);
+        int tabsInset = mUsingTabs
+                ? getResources().getDimensionPixelSize(R.dimen.all_apps_header_pill_height) : 0;
+        int rvInset = glass ? contentTop + tabsInset : 0;
+        int searchInset = contentTop;
+        int zone = bottomZone;
+        mAH.forEach(holder -> {
+            if (holder == null) {
+                return;
+            }
+            int inset = holder.mType == AdapterHolder.SEARCH ? searchInset : rvInset;
+            int bottomInset = Math.max(0, zone - holder.mPadding.bottom);
+            if (holder.mGlassInset != inset || holder.mGlassBottomInset != bottomInset) {
+                holder.mGlassInset = inset;
+                holder.mGlassBottomInset = bottomInset;
+                holder.applyPadding();
+            }
+        });
+        // The fast scroller is laid out from the header's top (all_apps_fast_scroller): kept
+        // where it was, and its end above the search bar.
+        for (View v : new View[] {mFastScroller, findViewById(R.id.fast_scroller_popup),
+                mFastScrollLetterLayout}) {
+            setTopMargin(v, scrollerTop);
+            if (v != null && v.getLayoutParams() instanceof RelativeLayout.LayoutParams lp) {
+                lp.bottomMargin = v == mFastScroller || v == mFastScrollLetterLayout
+                        ? scrollerBottom : lp.bottomMargin;
+            }
+        }
+    }
+
+    /** Switches the layout rules, the search bar's look and what holds still for the glass. */
+    private void applyGlassRules(boolean glass) {
+        View apps = getAppsRecyclerViewContainer();
+        View search = getSearchRecyclerView();
+        removeCustomRules(mHeader);
+        removeCustomRules(apps);
+        removeCustomRules(search);
+        if (glass) {
+            ensureGlassTopRule(mHeader);
+            ensureGlassTopRule(apps);
+            ensureGlassTopRule(search);
+        } else if (isSearchBarFloating()) {
+            alignParentTop(mHeader, false /* includeTabsMargin */);
+            alignParentTop(apps, mUsingTabs);
+            alignParentTop(search, false /* includeTabsMargin */);
+        } else {
+            layoutBelowSearchContainer(mHeader, false /* includeTabsMargin */);
+            layoutBelowSearchContainer(apps, mUsingTabs);
+            layoutBelowSearchContainer(search, false /* includeTabsMargin */);
+        }
+
+        if (mSearchContainer.getParent() == this
+                && mSearchContainer.getLayoutParams() instanceof RelativeLayout.LayoutParams lp) {
+            lp.removeRule(glass ? RelativeLayout.ALIGN_PARENT_TOP
+                    : RelativeLayout.ALIGN_PARENT_BOTTOM);
+            lp.addRule(glass ? RelativeLayout.ALIGN_PARENT_BOTTOM
+                    : RelativeLayout.ALIGN_PARENT_TOP);
+            if (!glass) {
+                lp.height = getResources().getDimensionPixelSize(R.dimen.qsb_widget_height);
+                lp.bottomMargin = 0;
+                mSearchContainer.setTranslationY(0);
+                if (mSearchContainer instanceof Insettable insettable) {
+                    // Its own margins.
+                    insettable.setInsets(mInsets);
+                }
+            }
+            if (mSearchContainer instanceof AppsSearchContainerLayout searchBar) {
+                searchBar.setGlassStyle(glass);
+            }
+            mSearchContainer.setWindowInsetsAnimationCallback(glass ? mGlassImeCallback : null);
+            setStretchFixedView(glass ? mSearchContainer : null);
+        }
+
+        View handle = findViewById(R.id.bottom_sheet_handle);
+        if (handle != null) {
+            handle.setVisibility(glass ? INVISIBLE : VISIBLE);
+        }
+    }
+
+    private static void ensureGlassTopRule(View v) {
+        if (v != null && v.getLayoutParams() instanceof RelativeLayout.LayoutParams lp
+                && (lp.getRule(RelativeLayout.ALIGN_PARENT_TOP) == 0
+                        || lp.getRule(RelativeLayout.ALIGN_TOP) != 0
+                        || lp.getRule(RelativeLayout.BELOW) != 0)) {
+            lp.removeRule(RelativeLayout.ALIGN_TOP);
+            lp.removeRule(RelativeLayout.BELOW);
+            lp.removeRule(RelativeLayout.ABOVE);
+            lp.addRule(RelativeLayout.ALIGN_PARENT_TOP);
+        }
+    }
+
+    private static void setTopMargin(View v, int topMargin) {
+        if (v != null && v.getLayoutParams() instanceof RelativeLayout.LayoutParams lp
+                && lp.topMargin != topMargin) {
+            lp.topMargin = topMargin;
+        }
+    }
+
+    /**
+     * Moves the search bar with the keyboard: laid out above where the keyboard ends up, it's
+     * translated back to where the keyboard is on each frame.
+     */
+    private final WindowInsetsAnimation.Callback mGlassImeCallback =
+            new WindowInsetsAnimation.Callback(
+                    WindowInsetsAnimation.Callback.DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
+                private float mStartMargin;
+
+                private boolean isIme(WindowInsetsAnimation animation) {
+                    return (animation.getTypeMask() & WindowInsets.Type.ime()) != 0;
+                }
+
+                private float visibleMargin() {
+                    return ((MarginLayoutParams) mSearchContainer.getLayoutParams()).bottomMargin
+                            - mSearchContainer.getTranslationY();
+                }
+
+                @Override
+                public void onPrepare(@NonNull WindowInsetsAnimation animation) {
+                    if (isIme(animation)) {
+                        mStartMargin = visibleMargin();
+                    }
+                }
+
+                @NonNull
+                @Override
+                public WindowInsetsAnimation.Bounds onStart(
+                        @NonNull WindowInsetsAnimation animation,
+                        @NonNull WindowInsetsAnimation.Bounds bounds) {
+                    if (isIme(animation)) {
+                        mSearchContainer.setTranslationY(
+                                ((MarginLayoutParams) mSearchContainer.getLayoutParams())
+                                        .bottomMargin - mStartMargin);
+                    }
+                    return bounds;
+                }
+
+                @NonNull
+                @Override
+                public WindowInsets onProgress(@NonNull WindowInsets insets,
+                        @NonNull List<WindowInsetsAnimation> animations) {
+                    for (WindowInsetsAnimation animation : animations) {
+                        if (isIme(animation)) {
+                            int margin = Math.max(mInsets.bottom,
+                                    insets.getInsets(WindowInsets.Type.ime()).bottom)
+                                    + glassPx(GLASS_SEARCH_GAP_DP);
+                            mSearchContainer.setTranslationY(
+                                    ((MarginLayoutParams) mSearchContainer.getLayoutParams())
+                                            .bottomMargin - margin);
+                            break;
+                        }
+                    }
+                    return insets;
+                }
+
+                @Override
+                public void onEnd(@NonNull WindowInsetsAnimation animation) {
+                    if (isIme(animation)) {
+                        mSearchContainer.setTranslationY(0);
+                    }
+                }
+            };
+
+    /**
+     * Sets the drawer's edges (AllAppsGlassEdges) from where the status bar and the search bar
+     * are. Returns whether they moved.
+     */
+    private boolean updateGlassEdges() {
+        if (!isGlassEnabled()) {
+            return false;
+        }
+        float density = getResources().getDisplayMetrics().density;
+        float anchor = mInsets.top + GLASS_TOP_ANCHOR_DP * density;
+        float searchTop = mSearchContainer.getTop() + mSearchContainer.getTranslationY();
+        return mGlassEdges.setBands(anchor, anchor + GLASS_TOP_FADE_DP * density,
+                searchTop - GLASS_BOTTOM_FADE_DP * density, searchTop,
+                searchTop + mSearchContainer.getHeight());
+    }
+
     @Override
     protected void dispatchDraw(Canvas canvas) {
+        mGlassDrawing = isGlassEnabled();
+        if (mGlassDrawing) {
+            updateGlassEdges();
+            mGlassAppsContainer = getAppsRecyclerViewContainer();
+        }
         super.dispatchDraw(canvas);
+        if (mGlassEdges.isOpen()) {
+            mGlassEdges.close(canvas, ApiWrapper.INSTANCE.get(getContext()));
+        }
+        mGlassDrawing = false;
+        mGlassAppsContainer = null;
 
-        if (mNavBarScrimHeight > 0) {
+        if (mNavBarScrimHeight > 0 && !isGlassEnabled()) {
             float left = (getWidth() - getWidth() / getScaleX()) / 2;
             float top = getHeight() / 2f + (getHeight() / 2f - mNavBarScrimHeight) / getScaleY();
             canvas.drawRect(left, top, getWidth() / getScaleX(),
                     top + mNavBarScrimHeight / getScaleY(), mNavBarScrimPaint);
         }
+    }
+
+    /**
+     * Fades the lists and header at the drawer's edges: drawn one after another, their bands are
+     * opened before the first of them and closed before what's drawn over them (the fast scroller,
+     * the search bar), so the search bar's backdrop blur gets them faded.
+     */
+    @Override
+    protected boolean drawChild(Canvas canvas, View child, long drawingTime) {
+        if (mGlassDrawing) {
+            boolean faded = child == mHeader || child == mSearchRecyclerView
+                    || child == mGlassAppsContainer;
+            if (faded != mGlassEdges.isOpen()) {
+                ApiWrapper api = ApiWrapper.INSTANCE.get(getContext());
+                if (faded) {
+                    float top = mGlassEdges.getTopAnchor();
+                    float bottom = mGlassEdges.getBottomAnchor();
+                    mGlassEdges.open(canvas, api, getWidth(), getHeight(),
+                            getStretchSource(top) - top, getStretchSource(bottom) - bottom);
+                } else {
+                    mGlassEdges.close(canvas, api);
+                }
+            }
+        }
+        return super.drawChild(canvas, child, drawingTime);
     }
 
     protected void setScrollbarVisibility(boolean visible) {
@@ -1452,6 +1778,10 @@ public class ActivityAllAppsContainerView<T extends Context & ActivityContext>
     @Override
     public void drawOnScrimWithScaleAndBottomOffset(
             Canvas canvas, float scale, @Px int bottomOffsetPx) {
+        if (isGlassEnabled()) {
+            // No sheet: the drawer shows on the blurred wallpaper alone.
+            return;
+        }
         final View panel = mBottomSheetBackground;
         final float translationY = ((View) panel.getParent()).getTranslationY();
 
@@ -1612,6 +1942,10 @@ public class ActivityAllAppsContainerView<T extends Context & ActivityContext>
         final AlphabeticalAppsList mAppsList;
         final Rect mPadding = new Rect();
         AllAppsRecyclerView mRecyclerView;
+        // 404: how far the list reaches above where it used to start, and the bottom fade's
+        // height, so its end can scroll clear of it (applyGlassLayout).
+        int mGlassInset;
+        int mGlassBottomInset;
         private OnFocusChangeListener mOnFocusChangeListener;
 
         AdapterHolder(int type, AlphabeticalAppsList appsList) {
@@ -1663,8 +1997,8 @@ public class ActivityAllAppsContainerView<T extends Context & ActivityContext>
                 if (isSearchBarFloating()) {
                     bottomOffset += mSearchContainer.getHeight();
                 }
-                mRecyclerView.setPadding(mPadding.left, mPadding.top, mPadding.right,
-                        mPadding.bottom + bottomOffset);
+                mRecyclerView.setPadding(mPadding.left, mPadding.top + mGlassInset,
+                        mPadding.right, mPadding.bottom + bottomOffset + mGlassBottomInset);
             }
         }
 

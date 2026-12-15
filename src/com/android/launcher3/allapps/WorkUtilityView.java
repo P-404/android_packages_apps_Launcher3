@@ -49,6 +49,7 @@ import com.android.launcher3.DeviceProfile;
 import com.android.launcher3.Insettable;
 import com.android.launcher3.R;
 import com.android.launcher3.Utilities;
+import com.android.launcher3.allapps.search.AppsSearchContainerLayout;
 import com.android.launcher3.anim.AnimatedPropertySetter;
 import com.android.launcher3.anim.KeyboardInsetAnimationCallback;
 import com.android.launcher3.logging.StatsLogManager;
@@ -163,6 +164,11 @@ public class WorkUtilityView extends LinearLayout implements Insettable,
             if (mActivityContext.getAppsView() != null
                     && mActivityContext.getAppsView().isSearchBarFloating()) {
                 bottomMargin += dp.getHotseatProfile().getQsbHeight();
+            } else if (mActivityContext.getAppsView() != null
+                    && mActivityContext.getAppsView().isGlassEnabled()) {
+                // 404: above the glass drawer's search bar, and the gap under it.
+                bottomMargin += Math.round((AppsSearchContainerLayout.GLASS_HEIGHT_DP + 8)
+                        * getResources().getDisplayMetrics().density);
             }
 
             if (!dp.getDeviceProperties().getDeviceConfiguration().isGestureMode()

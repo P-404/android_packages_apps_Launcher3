@@ -26,6 +26,9 @@ import android.content.Intent;
 import android.content.pm.LauncherActivityInfo;
 import android.content.pm.ShortcutInfo;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.RenderEffect;
 import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
 import android.os.Process;
@@ -33,6 +36,7 @@ import android.os.UserHandle;
 import android.view.DragAndDropPermissions;
 import android.view.DragEvent;
 import android.view.SurfaceControlViewHost;
+import android.view.View;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -187,6 +191,25 @@ public class ApiWrapper {
     /** Returns permissions obtained from the specified drag event. */
     public @Nullable DragAndDropPermissions requestDragAndDropPermissions(DragEvent event) {
         return null;
+    }
+
+    /**
+     * 404: saves a layer only for what is drawn into [left, top, right, bottom], the rest drawn
+     * as usual (Canvas#saveUnclippedLayer), or returns -1 when it can't.
+     */
+    public int saveUnclippedLayer(Canvas canvas, int left, int top, int right, int bottom) {
+        return -1;
+    }
+
+    /** 404: restores a layer saveUnclippedLayer saved, drawing [paint] over it first. */
+    public void restoreUnclippedLayer(Canvas canvas, int saveCount, Paint paint) { }
+
+    /**
+     * 404: applies [effect] to what is drawn behind [view] (View#setBackdropRenderEffect).
+     * Returns false when it can't.
+     */
+    public boolean setBackdropRenderEffect(View view, @Nullable RenderEffect effect) {
+        return false;
     }
 
     private static class NoopDrawable extends ColorDrawable {

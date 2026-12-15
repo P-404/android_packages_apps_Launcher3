@@ -17,13 +17,16 @@ package com.android.launcher3.views;
 
 import android.content.Context;
 import android.graphics.Canvas;
+import android.graphics.Matrix;
 import android.util.AttributeSet;
+import android.view.View;
 import android.widget.EdgeEffect;
 import android.widget.RelativeLayout;
 
 import androidx.annotation.NonNull;
 import androidx.recyclerview.widget.RecyclerView;
 import androidx.recyclerview.widget.RecyclerView.EdgeEffectFactory;
+
 
 /**
  * View group to allow rendering overscroll effect in a child at the parent level
@@ -33,6 +36,19 @@ public class SpringRelativeLayout extends RelativeLayout {
     // fixed edge at the time force is applied
     private final EdgeEffect mEdgeGlowTop;
     private final EdgeEffect mEdgeGlowBottom;
+
+    // 404: the stretch the edge effects set on this view's RenderNode this frame, as HWUI's
+    // StretchEffect direction (the top's positive, the bottom's negative), and a view held still
+    // against it.
+    // EdgeEffect's stretch intensities and HWUI's stretch shader's interpolation strength.
+    private static final float LINEAR_STRETCH_INTENSITY = 0.016f;
+    private static final float EXP_STRETCH_INTENSITY = 0.016f;
+    private static final float SCROLL_DIST_AFFECTED_BY_EXP_STRETCH = 0.33f;
+    private static final float STRETCH_INTERPOLATION = 0.7f;
+    private static final float STRETCH_FLAT = 1 - STRETCH_INTERPOLATION;
+    private float mStretch;
+    private View mStretchFixedView;
+    private final Matrix mStretchFixedMatrix = new Matrix();
 
     public SpringRelativeLayout(Context context) {
         this(context, null);
@@ -51,7 +67,19 @@ public class SpringRelativeLayout extends RelativeLayout {
 
     @Override
     public void draw(Canvas canvas) {
-        super.draw(canvas);
+        // 404: the stretch (the edge effects' type for this app) only sets this view's
+        // RenderNode's, drawing nothing: done first, it is this frame's for the content after it.
+        if (canvas.isHardwareAccelerated()) {
+            drawEdgeEffects(canvas);
+            updateStretch();
+            super.draw(canvas);
+        } else {
+            super.draw(canvas);
+            drawEdgeEffects(canvas);
+        }
+    }
+
+    private void drawEdgeEffects(Canvas canvas) {
         if (!mEdgeGlowTop.isFinished()) {
             final int restoreCount = canvas.save();
             canvas.translate(0, 0);
@@ -74,6 +102,78 @@ public class SpringRelativeLayout extends RelativeLayout {
             canvas.restoreToCount(restoreCount);
         }
     }
+
+    /**
+     * 404: holds [view] still while the stretch moves the rest of the content, like a bar over it.
+     */
+    public void setStretchFixedView(View view) {
+        if (mStretchFixedView == view) {
+            return;
+        }
+        if (mStretchFixedView != null) {
+            mStretchFixedView.setAnimationMatrix(null);
+        }
+        mStretchFixedView = view;
+        applyStretchFixedView();
+    }
+
+    /**
+     * Where the content the stretch draws at [y] is, in this view as laid out: its shader's
+     * sampling (HWUI StretchEffect), so content placed there shows at [y].
+     */
+    public float getStretchSource(float y) {
+        float o = mStretch;
+        float h = getHeight();
+        if (o == 0 || h <= 0) {
+            return y;
+        }
+        if (o > 0) {
+            float offset = h - y;
+            float intensity = o * (STRETCH_FLAT + STRETCH_INTERPOLATION * offset / h);
+            return h / (1 + o) - offset / (1 + intensity);
+        }
+        float intensity = -o * (STRETCH_FLAT + STRETCH_INTERPOLATION * y / h);
+        return h - (h / (1 - o) - y / (1 + intensity));
+    }
+
+    /** The stretch this frame's edge effects set, as EdgeEffect#draw sets it. */
+    private void updateStretch() {
+        float stretch = 0;
+        if (!mEdgeGlowTop.isFinished()) {
+            stretch += dampStretchVector(mEdgeGlowTop.getDistance());
+        }
+        if (!mEdgeGlowBottom.isFinished()) {
+            stretch -= dampStretchVector(mEdgeGlowBottom.getDistance());
+        }
+        if (stretch != mStretch) {
+            mStretch = stretch;
+            applyStretchFixedView();
+        }
+    }
+
+    private void applyStretchFixedView() {
+        View view = mStretchFixedView;
+        if (view == null) {
+            return;
+        }
+        float center = view.getTop() + view.getTranslationY() + view.getHeight() / 2f;
+        float shift = getStretchSource(center) - center;
+        if (shift == 0) {
+            view.setAnimationMatrix(null);
+        } else {
+            mStretchFixedMatrix.setTranslate(0, shift);
+            view.setAnimationMatrix(mStretchFixedMatrix);
+        }
+    }
+
+    // EdgeEffect's dampStretchVector.
+    private static float dampStretchVector(float distance) {
+        float overscroll = Math.min(Math.abs(distance), 1f);
+        double exp = EXP_STRETCH_INTENSITY
+                * (1 - Math.exp(-overscroll * Math.E / SCROLL_DIST_AFFECTED_BY_EXP_STRETCH));
+        return (float) (LINEAR_STRETCH_INTENSITY * overscroll + exp);
+    }
+
 
 
     /**
@@ -102,12 +202,14 @@ public class SpringRelativeLayout extends RelativeLayout {
         @NonNull @Override
         protected EdgeEffect createEdgeEffect(RecyclerView view, int direction) {
             if (direction == DIRECTION_TOP) {
-                return new EdgeEffectProxy(getContext(), mEdgeGlowTop);
+                return new EdgeEffectProxy(getContext(), mEdgeGlowTop,
+                        /* catchWhenSettling= */ false);
             }
             if (direction == DIRECTION_BOTTOM) {
                 // Move the whole container at the bottom too, so a bounce doesn't slide the list
                 // under the views above it.
-                return new EdgeEffectProxy(getContext(), mEdgeGlowBottom);
+                return new EdgeEffectProxy(getContext(), mEdgeGlowBottom,
+                        /* catchWhenSettling= */ true);
             }
             return super.createEdgeEffect(view, direction);
         }
@@ -116,10 +218,17 @@ public class SpringRelativeLayout extends RelativeLayout {
     private class EdgeEffectProxy extends EdgeEffect {
 
         private final EdgeEffect mParent;
+        // 404: whether the list catches this edge while it settles back, on the next touch down
+        // (RecyclerView#stopGlowAnimations). At the top it doesn't: that drag closes the panel,
+        // rather than being taken for a pull, once a fling has bounced off the top.
+        private final boolean mCatchWhenSettling;
+        // Whether the list is pulling this edge, in the current drag.
+        private boolean mPulling;
 
-        EdgeEffectProxy(Context context, EdgeEffect parent) {
+        EdgeEffectProxy(Context context, EdgeEffect parent, boolean catchWhenSettling) {
             super(context);
             mParent = parent;
+            mCatchWhenSettling = catchWhenSettling;
         }
 
         @Override
@@ -135,24 +244,28 @@ public class SpringRelativeLayout extends RelativeLayout {
 
         @Override
         public void onAbsorb(int velocity) {
+            mPulling = false;
             mParent.onAbsorb(velocity);
             invalidateParentScrollEffect();
         }
 
         @Override
         public void onPull(float deltaDistance) {
+            mPulling = true;
             mParent.onPull(deltaDistance);
             invalidateParentScrollEffect();
         }
 
         @Override
         public void onPull(float deltaDistance, float displacement) {
+            mPulling = true;
             mParent.onPull(deltaDistance, displacement);
             invalidateParentScrollEffect();
         }
 
         @Override
         public float onPullDistance(float deltaDistance, float displacement) {
+            mPulling = true;
             float consumed = mParent.onPullDistance(deltaDistance, displacement);
             invalidateParentScrollEffect();
             return consumed;
@@ -160,17 +273,19 @@ public class SpringRelativeLayout extends RelativeLayout {
 
         @Override
         public float getDistance() {
-            return mParent.getDistance();
+            return mPulling || mCatchWhenSettling ? mParent.getDistance() : 0;
         }
 
         @Override
         public void onRelease() {
+            mPulling = false;
             mParent.onRelease();
             invalidateParentScrollEffect();
         }
 
         @Override
         public void finish() {
+            mPulling = false;
             mParent.finish();
         }
 

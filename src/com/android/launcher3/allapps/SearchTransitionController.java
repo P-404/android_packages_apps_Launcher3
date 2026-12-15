@@ -100,7 +100,7 @@ public class SearchTransitionController extends RecyclerViewAnimationController 
                     headerView.getTabsAdditionalPaddingBottom()
                             + mAllAppsContainerView.getResources().getDimensionPixelOffset(
                                     R.dimen.all_apps_tabs_margin_top)
-                            - headerView.getPaddingTop();
+                            - headerView.getBasePaddingTop();
         }
 
         View appsContainer = mAllAppsContainerView.getAppsRecyclerViewContainer();

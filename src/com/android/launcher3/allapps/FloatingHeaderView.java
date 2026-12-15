@@ -53,6 +53,7 @@ public class FloatingHeaderView extends LinearLayout implements
 
     private final Rect mRVClip = new Rect(0, 0, Integer.MAX_VALUE, Integer.MAX_VALUE);
     private final Rect mHeaderClip = new Rect(0, 0, Integer.MAX_VALUE, Integer.MAX_VALUE);
+    private int mClipTop;
     private final ValueAnimator mAnimator = ValueAnimator.ofInt(0, 0);
     private final Point mTempOffset = new Point();
     private final RecyclerView.OnScrollListener mOnScrollListener =
@@ -109,6 +110,11 @@ public class FloatingHeaderView extends LinearLayout implements
     private int mFloatingRowsHeight;
     // Offset of search bar. Adds to the floating view height when multi-line is supported.
     private int mSearchBarOffset = 0;
+
+    // 404: how far this view reaches above where it used to start, to the top of the drawer,
+    // added to its top padding so its rows show where they did. Its rows then scroll on under the
+    // search bar, faded there (AllAppsGlassEdges), instead of being cut off below it.
+    private int mGlassInset = 0;
 
     // This is initialized once during inflation and stays constant after that. Fixed views
     // cannot be added or removed dynamically.
@@ -292,11 +298,31 @@ public class FloatingHeaderView extends LinearLayout implements
         }
     }
 
+    /**
+     * 404: reaches [inset] above where it used to start (the drawer's apps list does too, by its
+     * own inset): its top padding grows by it, and it no longer clips its rows or the lists.
+     */
+    void setGlassInset(int inset) {
+        if (inset == mGlassInset) {
+            return;
+        }
+        int basePaddingTop = getPaddingTop() - mGlassInset;
+        mGlassInset = inset;
+        setPadding(getPaddingLeft(), basePaddingTop + inset, getPaddingRight(), getPaddingBottom());
+        applyVerticalMove();
+    }
+
+    /** The top padding without the glass inset: the header's own, as laid out below search. */
+    int getBasePaddingTop() {
+        return getPaddingTop() - mGlassInset;
+    }
+
+    /** The lists' top padding for the header, without their own glass insets. */
     int getMaxTranslation() {
         if (mMaxTranslation == 0 && (mTabsHidden || mFloatingRowsCollapsed)) {
             return getResources().getDimensionPixelSize(R.dimen.all_apps_search_bar_bottom_padding);
         } else if (mMaxTranslation > 0 && mTabsHidden) {
-            return mMaxTranslation + getPaddingTop();
+            return mMaxTranslation + getBasePaddingTop();
         } else {
             return mMaxTranslation;
         }
@@ -334,8 +360,10 @@ public class FloatingHeaderView extends LinearLayout implements
         int uncappedTranslationY = mTranslationY;
         mTranslationY = Math.max(mTranslationY, -mMaxTranslation);
 
-        if (mFloatingRowsCollapsed || uncappedTranslationY < mTranslationY - getPaddingTop()) {
-            // we hide it completely if already capped (for opening search anim)
+        if (mFloatingRowsCollapsed
+                || uncappedTranslationY < mTranslationY - getPaddingTop()) {
+            // we hide it completely if already capped (for opening search anim); with the glass
+            // inset only once scrolled past the top, as it fades under the search bar till then
             for (FloatingHeaderRow row : mAllRows) {
                 row.setVerticalScroll(0, true /* isScrolledOut */);
             }
@@ -352,8 +380,11 @@ public class FloatingHeaderView extends LinearLayout implements
             // Add back spacing that is otherwise covered by the tabs.
             clipTop += mTabsAdditionalPaddingTop;
         }
-        mRVClip.top = mTabsHidden || mFloatingRowsCollapsed ? clipTop : 0;
-        mHeaderClip.top = clipTop;
+        mRVClip.top = mGlassInset == 0 && (mTabsHidden || mFloatingRowsCollapsed) ? clipTop : 0;
+        // The clip line, where the header's protection ends (getClipTop); with the glass inset,
+        // what scrolls past it fades instead of being cut off.
+        mClipTop = clipTop;
+        mHeaderClip.top = mGlassInset == 0 ? clipTop : 0;
         // clipping on a draw might cause additional redraw
         setClipBounds(mHeaderClip);
         if (mMainRV != null) {
@@ -380,7 +411,7 @@ public class FloatingHeaderView extends LinearLayout implements
     }
 
     public int getClipTop() {
-        return mHeaderClip.top;
+        return mClipTop;
     }
 
     public void reset(boolean animate) {
