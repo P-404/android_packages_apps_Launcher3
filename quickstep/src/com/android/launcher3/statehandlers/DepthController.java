@@ -28,6 +28,7 @@ import android.view.ViewTreeObserver;
 
 import androidx.annotation.VisibleForTesting;
 
+import com.android.launcher3.Launcher;
 import com.android.launcher3.anim.PendingAnimation;
 import com.android.launcher3.statemanager.BaseState;
 import com.android.launcher3.statemanager.StateManager.StateHandler;
@@ -65,6 +66,24 @@ public class DepthController<
 
     public DepthController(CONTAINER container, ListenableRef<Boolean> blurState) {
         super(container, blurState);
+    }
+
+    // P404: the glass drawer's wallpaper blur, as expanded QS's (60dp).
+    private static final float GLASS_BLUR_RADIUS_DP = 60;
+
+    /** P404: the glass drawer's blur, grown to QS's as it opens, so other states keep theirs. */
+    @Override
+    protected int getMaxBlurRadius() {
+        if (mContainer instanceof Launcher launcher && launcher.getAppsView() != null
+                && launcher.getAllAppsController() != null
+                && launcher.getAppsView().isGlassEnabled()) {
+            float open = 1f - Math.max(0f, Math.min(1f,
+                    launcher.getAllAppsController().getProgress()));
+            float glass = GLASS_BLUR_RADIUS_DP
+                    * mContainer.getResources().getDisplayMetrics().density;
+            return Math.round(mMaxBlurRadius + (glass - mMaxBlurRadius) * open);
+        }
+        return mMaxBlurRadius;
     }
 
     private void onContainerDraw() {

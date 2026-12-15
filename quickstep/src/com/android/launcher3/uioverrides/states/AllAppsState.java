@@ -18,12 +18,15 @@ package com.android.launcher3.uioverrides.states;
 import static com.android.launcher3.Utilities.shouldReduceWorkspaceBlurUsage;
 import static com.android.launcher3.logging.StatsLogManager.LAUNCHER_STATE_ALLAPPS;
 
+import android.content.res.Resources;
 import android.graphics.Color;
 
 import com.android.internal.jank.Cuj;
 import com.android.launcher3.DeviceProfile;
 import com.android.launcher3.Flags;
 import com.android.launcher3.Launcher;
+import com.android.launcher3.allapps.AllAppsGlassColors;
+import com.android.launcher3.allapps.LauncherAllAppsContainerView;
 import com.android.launcher3.LauncherState;
 import com.android.launcher3.LauncherUiState;
 import com.android.launcher3.R;
@@ -124,9 +127,42 @@ public class AllAppsState extends LauncherState {
 
     @Override
     protected float getDepthUnchecked(ActivityContext context) {
-        return shouldReduceWorkspaceBlurUsage(context.asContext())
-                ? 0f
-                : context.getDeviceProfile().getBottomSheetProfile().getBottomSheetDepth();
+        if (shouldReduceWorkspaceBlurUsage(context.asContext())) {
+            return 0f;
+        }
+        if (!Flags.allAppsSurface() && context instanceof Launcher launcher
+                && launcher.getAppsView().isGlassEnabled()) {
+            return getGlassDepth();
+        }
+        return context.getDeviceProfile().getBottomSheetProfile().getBottomSheetDepth();
+    }
+
+    // P404: the glass drawer's wallpaper recedes to 1/1.04 at rest, as QS's backdrop does.
+    private static final float GLASS_WALLPAPER_RECEDE = 1 / 1.04f;
+    private static float sGlassDepth = Float.NaN;
+
+    private static float getGlassDepth() {
+        if (Float.isNaN(sGlassDepth)) {
+            Resources res = Resources.getSystem();
+            float max = getSystemFloat(res, "config_wallpaperMaxScale", 1.1f);
+            float min = getSystemFloat(res, "config_wallpaperMinScale", 1f);
+            sGlassDepth = max > min
+                    ? Math.min(1f, max * (1 - GLASS_WALLPAPER_RECEDE) / (max - min))
+                    : 0f;
+        }
+        return sGlassDepth;
+    }
+
+    private static float getSystemFloat(Resources res, String name, float fallback) {
+        int id = res.getIdentifier(name, "dimen", "android");
+        if (id == 0) {
+            return fallback;
+        }
+        try {
+            return res.getFloat(id);
+        } catch (Resources.NotFoundException e) {
+            return fallback;
+        }
     }
 
     @Override
@@ -137,6 +173,11 @@ public class AllAppsState extends LauncherState {
 
     @Override
     public int getVisibleElements(LauncherUiState launcherUiState) {
+        if (!Flags.allAppsSurface() && LauncherAllAppsContainerView.supportsGlass(
+                launcherUiState.getDeviceProfileRef().getValue())) {
+            // P404: the glass drawer doesn't cover the hotseat, which would show through it.
+            return ALL_APPS_CONTENT | FLOATING_SEARCH_BAR;
+        }
         return Flags.allAppsSurface() ? HOTSEAT_ICONS
                 : ALL_APPS_CONTENT | FLOATING_SEARCH_BAR | HOTSEAT_ICONS;
     }
@@ -169,6 +210,14 @@ public class AllAppsState extends LauncherState {
         if (Flags.allAppsSurface()) {
             // No scrim.
             return super.getWorkspaceScrimColor(launcher);
+        }
+        if (launcher.getAppsView().isGlassEnabled()) {
+            // P404: no sheet, QS's tint over the wallpaper blur; without blur, the wallpaper dims.
+            if (launcher.isAllAppsBackgroundBlurEnabled()) {
+                return new ScrimColors(AllAppsGlassColors.getTint(launcher), Color.TRANSPARENT);
+            }
+            int dim = AllAppsGlassColors.isDarkText(launcher) ? 0x99FFFFFF : 0x99000000;
+            return new ScrimColors(dim, Color.TRANSPARENT);
         }
         int backgroundColor = Themes.getAttrColor(launcher, R.attr.allAppsScrimColor);
         return new ScrimColors(backgroundColor, /* foregroundColor */ Color.TRANSPARENT);

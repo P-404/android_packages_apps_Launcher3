@@ -19,6 +19,7 @@ import android.content.Context;
 import android.util.AttributeSet;
 import android.view.WindowInsets;
 
+import com.android.launcher3.DeviceProfile;
 import com.android.launcher3.Launcher;
 import com.android.launcher3.LauncherState;
 import com.android.launcher3.statemanager.StateManager;
@@ -43,6 +44,16 @@ public class LauncherAllAppsContainerView extends ActivityAllAppsContainerView<L
     @Override
     protected int computeNavBarScrimHeight(WindowInsets insets) {
         return insets.getTappableElementInsets().bottom;
+    }
+
+    @Override
+    public boolean isGlassEnabled() {
+        return !isSearchBarFloating() && supportsGlass(mActivityContext.getDeviceProfile());
+    }
+
+    /** P404: whether the launcher's drawer is the glass one on [dp] (isGlassEnabled): phones. */
+    public static boolean supportsGlass(DeviceProfile dp) {
+        return dp.getDeviceProperties().isPhone();
     }
 
     @Override

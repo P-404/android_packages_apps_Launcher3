@@ -257,7 +257,7 @@ public class BaseDepthControllerImpl<
         SurfaceControl blurSurface = mBlurSurface != null ? mBlurSurface : mBaseSurface;
 
         int previousBlur = mCurrentBlur;
-        int newBlur = shouldBlur() ? (int) (blurAmount * mMaxBlurRadius) : 0;
+        int newBlur = shouldBlur() ? (int) (blurAmount * getMaxBlurRadius()) : 0;
         int delta = Math.abs(newBlur - previousBlur);
         if (skipSimilarBlur && delta < Utilities.dpToPx(1) && newBlur != 0 && previousBlur != 0
                 && blurAmount != 1f) {
@@ -299,6 +299,11 @@ public class BaseDepthControllerImpl<
     }
 
     protected void onDepthAndBlurApplied() {}
+
+    /** P404: the blur radius at full depth, in pixels: mMaxBlurRadius unless overridden. */
+    protected int getMaxBlurRadius() {
+        return mMaxBlurRadius;
+    }
 
     /**
      * Sets the early wakeup state.
