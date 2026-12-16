@@ -42,6 +42,7 @@ import com.android.launcher3.Launcher;
 import com.android.launcher3.LauncherAnimUtils;
 import com.android.launcher3.LauncherState;
 import com.android.launcher3.Utilities;
+import com.android.launcher3.allapps.AllAppsRecyclerView;
 import com.android.launcher3.anim.AnimatorPlaybackController;
 import com.android.launcher3.logger.LauncherAtom;
 import com.android.launcher3.logging.StatsLogManager;
@@ -82,6 +83,9 @@ public abstract class AbstractStateChangeTouchController
     private boolean mAllAppsOvershootStarted;
     // How far past the end all apps has been pulled, so each move pulls by the change only.
     private float mAllAppsOvershoot;
+    // The list a drag that caught all apps still opening goes on to scroll, and how far it has.
+    private AllAppsRecyclerView mCaughtList;
+    private int mCaughtListScroll;
 
     public AbstractStateChangeTouchController(Launcher l, SingleAxisSwipeDetector.Direction dir) {
         mLauncher = l;
@@ -206,10 +210,15 @@ public abstract class AbstractStateChangeTouchController
             cancelAnimationControllers();
             reinitCurrentAnimation(false, mDetector.wasInitialTouchPositive());
             mDisplacementShift = 0;
+            mCaughtList = null;
         } else {
             mCurrentAnimation.pause();
             mStartProgress = mCurrentAnimation.getProgressFraction();
+            AllAppsRecyclerView list = mToState == ALL_APPS
+                    ? mLauncher.getAppsView().getActiveRecyclerView() : null;
+            mCaughtList = list != null && list.canScrollVertically(1) ? list : null;
         }
+        mCaughtListScroll = 0;
         mAllAppsOvershoot = 0;
         mCanBlockFling = mFromState == NORMAL;
         mFlingBlockCheck.unblockFling();
@@ -221,6 +230,7 @@ public abstract class AbstractStateChangeTouchController
         float progress = deltaProgress + mStartProgress;
         updateProgress(progress);
         float overshoot = 0;
+        int listScroll = 0;
         boolean isDragTowardPositive = mSwipeDirection.isPositive(
                 displacement - mDisplacementShift);
         if (progress <= 0) {
@@ -242,14 +252,23 @@ public abstract class AbstractStateChangeTouchController
                 }
             }
             if (mToState == LauncherState.ALL_APPS) {
-                mAllAppsOvershootStarted = true;
-                // 1f, value when all apps container hit the top
-                overshoot = progress - 1f;
+                if (mCaughtList != null) {
+                    // Already opening: past the top, the drag scrolls the list instead.
+                    listScroll = Math.round((progress - 1f) / Math.abs(mProgressMultiplier));
+                } else {
+                    mAllAppsOvershootStarted = true;
+                    // 1f, value when all apps container hit the top
+                    overshoot = progress - 1f;
+                }
             }
 
         } else {
             mFlingBlockCheck.onEvent();
 
+        }
+        if (listScroll != mCaughtListScroll) {
+            mCaughtList.scrollBy(0, listScroll - mCaughtListScroll);
+            mCaughtListScroll = listScroll;
         }
         if (overshoot != mAllAppsOvershoot) {
             mLauncher.getAppsView().onPull(overshoot - mAllAppsOvershoot, overshoot);
@@ -318,7 +337,13 @@ public abstract class AbstractStateChangeTouchController
         final float progress = mCurrentAnimation.getProgressFraction();
         final float progressVelocity = velocity * mProgressMultiplier;
         final float interpolatedProgress = mCurrentAnimation.getInterpolatedProgress();
-        if (fling) {
+        // Caught while all apps was opening: an upward fling, or any once the list has scrolled,
+        // is the list's.
+        final boolean flingList = fling && mCaughtList != null && mToState == ALL_APPS
+                && (velocity * mProgressMultiplier > 0 || mCaughtListScroll > 0);
+        if (flingList) {
+            targetState = ALL_APPS;
+        } else if (fling) {
             targetState =
                     Float.compare(Math.signum(velocity), Math.signum(mProgressMultiplier)) == 0
                             ? mToState : mFromState;
@@ -378,11 +403,17 @@ public abstract class AbstractStateChangeTouchController
             if (mAllAppsOvershootStarted) {
                 mLauncher.getAppsView().onRelease();
                 mAllAppsOvershootStarted = false;
-            } else {
+            } else if (!flingList) {
                 mLauncher.getAppsView().addSpringFromFlingUpdateListener(anim, velocity, progress);
             }
         }
         anim.start();
+        if (flingList) {
+            // The detector's velocity is in px/ms, and up is negative.
+            mCaughtList.fling(0, Math.round(-velocity * 1000));
+        }
+        mCaughtList = null;
+        mCaughtListScroll = 0;
     }
 
     protected void updateSwipeCompleteAnimation(ValueAnimator animator, long expectedDuration,

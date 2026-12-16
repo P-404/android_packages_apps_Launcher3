@@ -1718,6 +1718,8 @@ public class ActivityAllAppsContainerView<T extends Context & ActivityContext>
         animator.addListener(new AnimatorListenerAdapter() {
             @Override
             public void onAnimationStart(Animator animator) {
+                // Once: a touch that catches the animation restarts it, with its own velocity.
+                animator.removeListener(this);
                 float distance = (1 - progress) * getHeight(); // px
                 float settleVelocity = Math.min(0, distance
                         / (AllAppsTransitionController.INTERP_COEFF * animator.getDuration())

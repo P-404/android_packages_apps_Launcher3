@@ -202,14 +202,12 @@ public class SpringRelativeLayout extends RelativeLayout {
         @NonNull @Override
         protected EdgeEffect createEdgeEffect(RecyclerView view, int direction) {
             if (direction == DIRECTION_TOP) {
-                return new EdgeEffectProxy(getContext(), mEdgeGlowTop,
-                        /* catchWhenSettling= */ false);
+                return new EdgeEffectProxy(getContext(), mEdgeGlowTop, /* settlingList= */ null);
             }
             if (direction == DIRECTION_BOTTOM) {
                 // Move the whole container at the bottom too, so a bounce doesn't slide the list
                 // under the views above it.
-                return new EdgeEffectProxy(getContext(), mEdgeGlowBottom,
-                        /* catchWhenSettling= */ true);
+                return new EdgeEffectProxy(getContext(), mEdgeGlowBottom, /* settlingList= */ view);
             }
             return super.createEdgeEffect(view, direction);
         }
@@ -218,17 +216,19 @@ public class SpringRelativeLayout extends RelativeLayout {
     private class EdgeEffectProxy extends EdgeEffect {
 
         private final EdgeEffect mParent;
-        // 404: whether the list catches this edge while it settles back, on the next touch down
+        // 404: the list, if it catches this edge while it settles back, on the next touch down
         // (RecyclerView#stopGlowAnimations). At the top it doesn't: that drag closes the panel,
-        // rather than being taken for a pull, once a fling has bounced off the top.
-        private final boolean mCatchWhenSettling;
+        // rather than being taken for a pull, once a fling has bounced off the top. At the bottom,
+        // only while the list is at its end: the panel also bounces this edge as it opens, and
+        // RecyclerView#fling gives an edge that isn't at rest the whole fling.
+        private final RecyclerView mSettlingList;
         // Whether the list is pulling this edge, in the current drag.
         private boolean mPulling;
 
-        EdgeEffectProxy(Context context, EdgeEffect parent, boolean catchWhenSettling) {
+        EdgeEffectProxy(Context context, EdgeEffect parent, RecyclerView settlingList) {
             super(context);
             mParent = parent;
-            mCatchWhenSettling = catchWhenSettling;
+            mSettlingList = settlingList;
         }
 
         @Override
@@ -273,7 +273,9 @@ public class SpringRelativeLayout extends RelativeLayout {
 
         @Override
         public float getDistance() {
-            return mPulling || mCatchWhenSettling ? mParent.getDistance() : 0;
+            boolean caught = mPulling
+                    || (mSettlingList != null && !mSettlingList.canScrollVertically(1));
+            return caught ? mParent.getDistance() : 0;
         }
 
         @Override
