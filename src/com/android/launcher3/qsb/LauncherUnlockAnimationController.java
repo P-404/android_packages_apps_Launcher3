@@ -39,9 +39,10 @@ public final class LauncherUnlockAnimationController extends ILauncherUnlockAnim
 
         mWorkspaceUnlockAnim = new WorkspaceUnlockAnim(launcher);
         mWorkspaceAnimator = ValueAnimator.ofFloat(0.0f, 1.0f);
-        mWorkspaceAnimator.setInterpolator(Interpolators.EMPHASIZED_DECELERATE);
+        // Linear: WorkspaceUnlockAnim eases each part of it.
+        mWorkspaceAnimator.setInterpolator(Interpolators.LINEAR);
         mWorkspaceAnimator.addUpdateListener(animation -> mWorkspaceUnlockAnim.setUnlockAmount(
-                (Float) animation.getAnimatedValue(), false));
+                (Float) animation.getAnimatedValue()));
     }
 
     public void setSmartspaceView(BcSmartspaceView view) {
@@ -61,10 +62,20 @@ public final class LauncherUnlockAnimationController extends ILauncherUnlockAnim
     @Override
     public void prepareForUnlock(boolean animateSmartspace, Rect lockscreenSmartspaceBounds,
             int selectedPage) {
+        // Views are only touched on the main thread, in the order SystemUI calls.
+        MAIN_EXECUTOR.execute(() -> prepareForUnlockInternal(
+                animateSmartspace, lockscreenSmartspaceBounds, selectedPage));
+    }
+
+    private void prepareForUnlockInternal(boolean animateSmartspace,
+            Rect lockscreenSmartspaceBounds, int selectedPage) {
+        if (mUnlockAnimatorSet != null && mUnlockAnimatorSet.isStarted()) {
+            mUnlockAnimatorSet.cancel();
+        }
         mShouldAnimateSmartspace = animateSmartspace;
         mLockscreenSmartspaceBounds.set(lockscreenSmartspaceBounds);
 
-        mWorkspaceUnlockAnim.prepareForUnlock();
+        mWorkspaceUnlockAnim.prepareForUnlock(animateSmartspace && mSmartspaceView != null);
 
         if (mSmartspaceView == null) {
             return;
@@ -82,10 +93,14 @@ public final class LauncherUnlockAnimationController extends ILauncherUnlockAnim
 
     @Override
     public void setUnlockAmount(float amount, boolean forceIfAnimating) {
-        if (mUnlockAnimatorSet == null || !mUnlockAnimatorSet.isStarted() || forceIfAnimating) {
-            mWorkspaceUnlockAnim.setUnlockAmount(amount, false);
-            setSmartspaceProgressToLauncherPosition(amount);
-        }
+        MAIN_EXECUTOR.execute(() -> {
+            // A running animation always ends fully unlocked. Waking and unlocking forces that as
+            // soon as the keyguard is gone, which would flash the icons in mid-animation.
+            if (mUnlockAnimatorSet == null || !mUnlockAnimatorSet.isStarted()) {
+                mWorkspaceUnlockAnim.setUnlockAmount(amount);
+                setSmartspaceProgressToLauncherPosition(amount);
+            }
+        });
     }
 
     @Override
