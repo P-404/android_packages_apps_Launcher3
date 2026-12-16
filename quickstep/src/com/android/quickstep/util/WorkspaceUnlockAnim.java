@@ -15,11 +15,14 @@
  */
 package com.android.quickstep.util;
 
+import static com.android.app.animation.Interpolators.EMPHASIZED_DECELERATE;
+
 import android.graphics.Point;
+import android.graphics.RenderEffect;
+import android.graphics.Shader;
 import android.view.View;
 
 import com.android.launcher3.CellLayout;
-import com.android.launcher3.Hotseat;
 import com.android.launcher3.Launcher;
 import com.android.launcher3.ShortcutAndWidgetContainer;
 import com.android.launcher3.Utilities;
@@ -29,23 +32,27 @@ import com.android.launcher3.qsb.SmartspaceViewContainer;
 import java.util.ArrayList;
 import java.util.List;
 
-/**
- * Animation to animate in a workspace during the unlock transition.
- */
+/** Animation to animate in a workspace during the unlock transition. P404: out of a blur. */
 // TODO(b/219444608): use SCALE_PROPERTY_FACTORY once the scale is reset to 1.0 after unlocking.
 public class WorkspaceUnlockAnim {
     /** Scale for the workspace icons at the beginning of the animation. */
-    private static final float START_SCALE = 0.85f;
+    private static final float START_SCALE = 0.9f;
 
-    /**
-     * Starting translation Y values for the animation. We use a larger value if we're animating in
-     * from a swipe, since there is more perceived upward movement when we unlock from a swipe.
-     */
+    /** Starting translation Y value for the animation. */
     private static final int START_TRANSLATION_DP = 20;
-    private static final int START_TRANSLATION_SWIPE_DP = 60;
 
-    private Launcher mLauncher;
-    private float mUnlockAmount = 0f;
+    /** The blur the workspace comes out of. */
+    private static final int START_BLUR_DP = 12;
+
+    /** How far into the animation the workspace is opaque, and sharp. */
+    private static final float FADE_END = 0.35f;
+    private static final float BLUR_END = 0.55f;
+
+    private final Launcher mLauncher;
+
+    /** The views being animated in, each drawn once as a layer; empty when there is no unlock. */
+    private final List<View> mTargets = new ArrayList<>();
+    private View mPageIndicator;
 
     public WorkspaceUnlockAnim(Launcher launcher) {
         mLauncher = launcher;
@@ -54,40 +61,38 @@ public class WorkspaceUnlockAnim {
     /**
      * Called when we're about to make the Launcher window visible and play the unlock animation.
      *
-     * This is a blocking call so that System UI knows it's safe to show the Launcher window without
-     * causing the Launcher contents to flicker on screen. Do not do anything expensive here.
+     * @param animateSmartspace whether the smartspace moves in from the lockscreen on its own, so
+     *                          that only the views around it can be animated, rather than the page.
      */
-    public void prepareForUnlock() {
+    public void prepareForUnlock(boolean animateSmartspace) {
+        // Leave nothing behind of an unlock that never played.
+        setUnlockAmount(1f);
+
         Workspace<?> workspace = mLauncher.getWorkspace();
         final Point workspaceCenter = new Point(
                 workspace.getLeft() + workspace.getWidth() / 2,
                 workspace.getTop() + workspace.getHeight() / 2);
 
-        getCurrentPageCells().forEach(v -> {
-            v.setAlpha(0f);
-            setViewPivotTowardsPoint(v, workspaceCenter);
-        });
-        setViewPivotTowardsPoint(mLauncher.getHotseat(), workspaceCenter);
-        mLauncher.getHotseat().setAlpha(0f);
-
-        mUnlockAmount = 0f;
-    }
-
-    private List<View> getCurrentPageCells() {
-        List<View> cells = new ArrayList<View>();
-        Workspace<?> workspace = mLauncher.getWorkspace();
         CellLayout currentPage = workspace.getScreenWithId(
                 workspace.getScreenIdForPageIndex(workspace.getCurrentPage()));
-        ShortcutAndWidgetContainer container = currentPage.getShortcutsAndWidgets();
-        for (int i = 0; i < container.getChildCount(); i++) {
-            View cell = container.getChildAt(i);
-            // Smartspace is animated separately.
-            if (cell instanceof SmartspaceViewContainer) {
-                continue;
+        if (currentPage != null) {
+            ShortcutAndWidgetContainer container = currentPage.getShortcutsAndWidgets();
+            if (animateSmartspace) {
+                for (int i = 0; i < container.getChildCount(); i++) {
+                    View cell = container.getChildAt(i);
+                    if (!(cell instanceof SmartspaceViewContainer)) {
+                        mTargets.add(cell);
+                    }
+                }
+            } else {
+                mTargets.add(container);
             }
-            cells.add(cell);
         }
-        return cells;
+        mTargets.add(mLauncher.getHotseat());
+        mTargets.forEach(v -> setViewPivotTowardsPoint(v, workspaceCenter));
+        mPageIndicator = workspace.getPageIndicator();
+
+        setUnlockAmount(0f);
     }
 
     private void setViewPivotTowardsPoint(View view, Point point) {
@@ -101,36 +106,32 @@ public class WorkspaceUnlockAnim {
         view.setPivotY(view.getHeight() / 2 + (clipY * (offsetY > 0 ? 1 : -1)));
     }
 
-    public void setUnlockAmount(float amount, boolean fromSwipe) {
-        mUnlockAmount = amount;
+    /** Sets how far the workspace has come in, linear in time: 0 is hidden, 1 is in place. */
+    public void setUnlockAmount(float amount) {
+        final float moved = EMPHASIZED_DECELERATE.getInterpolation(amount);
+        final float scale = START_SCALE + (1f - START_SCALE) * moved;
+        final float translationY = Utilities.dpToPx(START_TRANSLATION_DP) * (1f - moved);
+        // Transition alpha, as the launcher's states animate the views' own.
+        final float alpha = Math.min(1f, amount / FADE_END);
+        final float blurred = 1f - Math.min(1f, amount / BLUR_END);
+        final float radius = Utilities.dpToPx(START_BLUR_DP) * blurred * blurred;
+        final RenderEffect blur = radius > 0.5f
+                ? RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.DECAL) : null;
 
-        final float amountInverse = 1f - amount;
-        final float scale = START_SCALE + (1f - START_SCALE) * amount;
-
-        final Hotseat hotseat = mLauncher.getHotseat();
-
-        List<View> cells = getCurrentPageCells();
-
-        if (fromSwipe) {
-            cells.forEach(v -> v.setTranslationY(
-                    Utilities.dpToPx(START_TRANSLATION_SWIPE_DP) * amountInverse));
-            hotseat.setTranslationY(
-                    Utilities.dpToPx(START_TRANSLATION_SWIPE_DP) * amountInverse);
-        } else {
-            cells.forEach(v -> v.setTranslationY(
-                    Utilities.dpToPx(START_TRANSLATION_DP) * amountInverse));
-            hotseat.setTranslationY(
-                    Utilities.dpToPx(START_TRANSLATION_DP) * amountInverse);
-        }
-
-        cells.forEach(v -> {
+        for (View v : mTargets) {
             v.setScaleX(scale);
             v.setScaleY(scale);
-            v.setAlpha(amount);
-        });
+            v.setTranslationY(translationY);
+            v.setTransitionAlpha(alpha);
+            v.setRenderEffect(blur);
+        }
+        if (mPageIndicator != null) {
+            mPageIndicator.setTransitionAlpha(alpha);
+        }
 
-        hotseat.setScaleX(scale);
-        hotseat.setScaleY(scale);
-        hotseat.setAlpha(amount);
+        if (amount >= 1f) {
+            mTargets.clear();
+            mPageIndicator = null;
+        }
     }
 }
