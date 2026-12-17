@@ -36,6 +36,8 @@ import static com.android.launcher3.util.SystemUiController.UI_STATE_ALL_APPS;
 import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ObjectAnimator;
+import android.graphics.RenderEffect;
+import android.graphics.Shader;
 import android.util.FloatProperty;
 import android.util.Log;
 import android.view.HapticFeedbackConstants;
@@ -51,6 +53,7 @@ import com.android.launcher3.Flags;
 import com.android.launcher3.Launcher;
 import com.android.launcher3.LauncherState;
 import com.android.launcher3.R;
+import com.android.launcher3.Utilities;
 import com.android.launcher3.anim.AnimatedFloat;
 import com.android.launcher3.anim.PendingAnimation;
 import com.android.launcher3.anim.PropertySetter;
@@ -84,6 +87,11 @@ public class AllAppsTransitionController
     public static final int REVERT_SWIPE_ALL_APPS_TO_HOME_ANIMATION_DURATION_MS = 200;
 
     private static final float NAV_BAR_COLOR_FORCE_UPDATE_THRESHOLD = 0.1f;
+
+    // P404: the blur the apps come in out of, and how far open they are opaque, and sharp.
+    private static final int CONTENT_BLUR_DP = 12;
+    private static final float CONTENT_FADE_END = 0.35f;
+    private static final float CONTENT_BLUR_END = 0.55f;
 
     public static final FloatProperty<AllAppsTransitionController> ALL_APPS_PROGRESS =
             new FloatProperty<>("allAppsProgress") {
@@ -177,6 +185,7 @@ public class AllAppsTransitionController
         // Allow apps panel to shift the full screen if coming from another app.
         float shiftRange = fromBackground ? mLauncher.getDeviceProfile().getDeviceProperties().getHeightPx() : mShiftRange;
         getAppsViewProgressTranslationY().setValue(mProgress * shiftRange);
+        applyContentBlur(1 - progress);
         mLauncher.onAllAppsTransition(1 - progress);
 
         boolean hasScrim = progress < NAV_BAR_COLOR_FORCE_UPDATE_THRESHOLD
@@ -187,6 +196,27 @@ public class AllAppsTransitionController
 
     public float getProgress() {
         return mProgress;
+    }
+
+    /** P404: the apps blur in as the drawer rises and out as it falls (search bar untouched). */
+    private void applyContentBlur(float open) {
+        if (mAppsView == null || !isAllAppsRenderedByLauncher()) {
+            return;
+        }
+        open = Math.max(0f, Math.min(1f, open));
+        final float alpha = Math.min(1f, open / CONTENT_FADE_END);
+        final float blurred = 1f - Math.min(1f, open / CONTENT_BLUR_END);
+        final float radius = Utilities.dpToPx(CONTENT_BLUR_DP) * blurred * blurred;
+        final RenderEffect blur = radius >= 0.5f
+                ? RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.DECAL) : null;
+        final View searchView = mAppsView.getSearchView();
+        for (int i = 0; i < mAppsView.getChildCount(); i++) {
+            View child = mAppsView.getChildAt(i);
+            if (child != searchView) {
+                child.setTransitionAlpha(alpha);
+                child.setRenderEffect(blur);
+            }
+        }
     }
 
     private MultiProperty getAppsViewProgressTranslationY() {
