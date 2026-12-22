@@ -37,6 +37,7 @@ import android.view.DragAndDropPermissions;
 import android.view.DragEvent;
 import android.view.SurfaceControlViewHost;
 import android.view.View;
+import android.widget.EdgeEffect;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -203,6 +204,16 @@ public class ApiWrapper {
 
     /** P404: applies [effect] behind [view] (setBackdropRenderEffect); false when it can't. */
     public boolean setBackdropRenderEffect(View view, @Nullable RenderEffect effect) {
+        return false;
+    }
+
+    /** P404: how far the edge bounce moved the content (fraction); 0 if it stretches. */
+    public float getEdgeBounceOffset(EdgeEffect edgeEffect) {
+        return 0;
+    }
+
+    /** P404: whether the platform edge effect bounces (moves the content) instead of stretching. */
+    public boolean isEdgeBounce() {
         return false;
     }
 

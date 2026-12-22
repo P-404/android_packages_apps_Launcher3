@@ -18,6 +18,7 @@ package com.android.launcher3.views;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Matrix;
+import android.graphics.RenderNode;
 import android.util.AttributeSet;
 import android.view.View;
 import android.widget.EdgeEffect;
@@ -26,6 +27,8 @@ import android.widget.RelativeLayout;
 import androidx.annotation.NonNull;
 import androidx.recyclerview.widget.RecyclerView;
 import androidx.recyclerview.widget.RecyclerView.EdgeEffectFactory;
+
+import com.android.launcher3.util.ApiWrapper;
 
 
 /**
@@ -45,6 +48,10 @@ public class SpringRelativeLayout extends RelativeLayout {
     private static final float STRETCH_INTERPOLATION = 0.7f;
     private static final float STRETCH_FLAT = 1 - STRETCH_INTERPOLATION;
     private float mStretch;
+    // P404: with the bounce, drawChild moves the children, so the fixed view isn't clipped.
+    private float mBounceShift;
+    private Boolean mEdgeBounce;
+    private RenderNode mBounceNode;
     private View mStretchFixedView;
     private final Matrix mStretchFixedMatrix = new Matrix();
 
@@ -66,7 +73,18 @@ public class SpringRelativeLayout extends RelativeLayout {
     @Override
     public void draw(Canvas canvas) {
         // P404: the stretch only sets this view's RenderNode; set first, it applies this frame.
-        if (canvas.isHardwareAccelerated()) {
+        if (canvas.isHardwareAccelerated() && isEdgeBounce()) {
+            // The edge effects animate here, and set their bounce on a node nothing draws.
+            if (mBounceNode == null) {
+                mBounceNode = new RenderNode("SpringRelativeLayout bounce");
+            }
+            drawEdgeEffects(mBounceNode.beginRecording(getWidth(), getHeight()));
+            mBounceNode.endRecording();
+            ApiWrapper api = ApiWrapper.INSTANCE.get(getContext());
+            mBounceShift = (api.getEdgeBounceOffset(mEdgeGlowTop)
+                    - api.getEdgeBounceOffset(mEdgeGlowBottom)) * getHeight();
+            super.draw(canvas);
+        } else if (canvas.isHardwareAccelerated()) {
             drawEdgeEffects(canvas);
             updateStretch();
             super.draw(canvas);
@@ -74,6 +92,25 @@ public class SpringRelativeLayout extends RelativeLayout {
             super.draw(canvas);
             drawEdgeEffects(canvas);
         }
+    }
+
+    private boolean isEdgeBounce() {
+        if (mEdgeBounce == null) {
+            mEdgeBounce = ApiWrapper.INSTANCE.get(getContext()).isEdgeBounce();
+        }
+        return mEdgeBounce;
+    }
+
+    @Override
+    protected boolean drawChild(Canvas canvas, View child, long drawingTime) {
+        if (mBounceShift == 0 || child == mStretchFixedView) {
+            return super.drawChild(canvas, child, drawingTime);
+        }
+        final int save = canvas.save();
+        canvas.translate(0, mBounceShift);
+        final boolean more = super.drawChild(canvas, child, drawingTime);
+        canvas.restoreToCount(save);
+        return more;
     }
 
     private void drawEdgeEffects(Canvas canvas) {

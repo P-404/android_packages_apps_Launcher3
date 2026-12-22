@@ -38,6 +38,7 @@ import android.view.DragAndDropPermissions
 import android.view.DragEvent
 import android.view.SurfaceControlViewHost
 import android.view.View
+import android.widget.EdgeEffect
 import android.widget.Toast
 import android.window.RemoteTransition
 import android.window.ScreenCapture.ScreenCaptureParams
@@ -201,4 +202,8 @@ open class SystemApiWrapper @Inject constructor(@ApplicationContext context: Con
         view.setBackdropRenderEffect(effect)
         return true
     }
+
+    override fun getEdgeBounceOffset(edgeEffect: EdgeEffect): Float = edgeEffect.bounceOffset
+
+    override fun isEdgeBounce(): Boolean = EdgeEffect.isBounceEnabled()
 }
