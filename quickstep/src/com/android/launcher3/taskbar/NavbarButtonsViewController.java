@@ -218,6 +218,11 @@ public class NavbarButtonsViewController implements TaskbarControllers.LoggableT
     private final AnimatedFloat mTaskbarNavButtonTranslationYForInAppDisplay = new AnimatedFloat(
             this::updateNavButtonTranslationY);
     private float mLastSetNavButtonTranslationY;
+    // P404: hold the buttons' move while none shows, and skip unchanged tints.
+    private boolean mNavButtonTranslationPending;
+    private boolean mButtonColorsApplied;
+    private int mAppliedButtonColor;
+    private float mAppliedButtonDarkIntensity;
     // Used for System UI state updates that should translate the nav button for in-app display.
     private final AnimatedFloat mNavButtonInAppDisplayProgressForSysui = new AnimatedFloat(
             this::updateNavButtonInAppDisplayProgressForSysui);
@@ -895,6 +900,10 @@ public class NavbarButtonsViewController implements TaskbarControllers.LoggableT
         for (int i = 0; i < count; i++) {
             mPropertyHolders.get(i).setState(mState, mContext.isGestureNav());
         }
+        if (mNavButtonTranslationPending) {
+            mNavButtonTranslationPending = false;
+            mNavButtonsView.setTranslationY(mLastSetNavButtonTranslationY);
+        }
 
         boolean isScreenPinningActive = (mState & FLAG_SCREEN_PINNING_ACTIVE) != 0;
         if (mHomeButton != null) {
@@ -943,7 +952,10 @@ public class NavbarButtonsViewController implements TaskbarControllers.LoggableT
 
         mLastSetNavButtonTranslationY = normalTranslationY
                 + inAppDisplayAdjustmentTranslationY;
-        mNavButtonsView.setTranslationY(mLastSetNavButtonTranslationY);
+        mNavButtonTranslationPending = !isAnyButtonShown();
+        if (!mNavButtonTranslationPending) {
+            mNavButtonsView.setTranslationY(mLastSetNavButtonTranslationY);
+        }
         notifyRecentsButtonPosition();
     }
 
@@ -992,6 +1004,14 @@ public class NavbarButtonsViewController implements TaskbarControllers.LoggableT
      * Iteratively sets button colors for each button in {@link #mAllButtons}.
      */
     private void applyButtonColors(int iconColor) {
+        float darkIntensity = getTaskbarNavButtonDarkIntensity().value;
+        if (mButtonColorsApplied && iconColor == mAppliedButtonColor
+                && darkIntensity == mAppliedButtonDarkIntensity) {
+            return;
+        }
+        mButtonColorsApplied = true;
+        mAppliedButtonColor = iconColor;
+        mAppliedButtonDarkIntensity = darkIntensity;
         for (ImageView button : mAllButtons) {
             button.setImageTintList(ColorStateList.valueOf(iconColor));
             Drawable background = button.getBackground();
@@ -1124,7 +1144,17 @@ public class NavbarButtonsViewController implements TaskbarControllers.LoggableT
         buttonView.setId(id);
         parent.addView(buttonView);
         mAllButtons.add(buttonView);
+        mButtonColorsApplied = false;
         return buttonView;
+    }
+
+    private boolean isAnyButtonShown() {
+        for (ImageView button : mAllButtons) {
+            if (button.getVisibility() == View.VISIBLE && button.getAlpha() > 0) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public boolean isEventOverAnyItem(MotionEvent ev) {
@@ -1182,6 +1212,7 @@ public class NavbarButtonsViewController implements TaskbarControllers.LoggableT
         navButtonLayoutter.layoutButtons(mContext, isA11yButtonPersistent(),
                 isA11yButtonVisible(), isMoreOptionsButtonVisible());
         updateButtonsBackground();
+        mButtonColorsApplied = false;
         updateNavButtonColor();
     }
 
