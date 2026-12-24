@@ -67,6 +67,10 @@ public class SpringRelativeLayout extends RelativeLayout {
         super(context, attrs, defStyleAttr);
         mEdgeGlowTop = new EdgeEffect(context, attrs);
         mEdgeGlowBottom = new EdgeEffect(context, attrs);
+        // P404: reading the bounce makes these edges bounce from their first frame.
+        ApiWrapper api = ApiWrapper.INSTANCE.get(context);
+        api.getEdgeBounceOffset(mEdgeGlowTop);
+        api.getEdgeBounceOffset(mEdgeGlowBottom);
         setWillNotDraw(false);
     }
 
